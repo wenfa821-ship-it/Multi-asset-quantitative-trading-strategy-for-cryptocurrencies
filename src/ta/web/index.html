@@ -422,9 +422,12 @@
   <section class="span12">
     <div class="panel-head"><div><h2>统一订单视图</h2>
       <div class="panel-sub">只含机器人自身记录；OKX 手工单不混入。</div></div></div>
+    <div id="order-asset-groups" class="pnl-grid" style="margin-bottom:12px"></div>
+    <div class="muted" style="margin-bottom:12px">六类资产始终列出，当前无仓位的类别显示为 0。</div>
     <div id="order-summary" class="order-summary"></div>
     <div id="order-tabs" class="subtabs" role="tablist" aria-label="订单中心分类">
       <button data-order-view="positions" class="active">当前持仓 <b id="order-count-positions">0</b></button>
+      <button data-order-view="contracts">合约持仓 <b id="order-count-contracts">0</b></button>
       <button data-order-view="queued">排队信号 <b id="order-count-queued">0</b></button>
       <button data-order-view="pending">未成交委托 <b id="order-count-pending">0</b></button>
       <button data-order-view="closed">已平仓 <b id="order-count-closed">0</b></button>
@@ -434,6 +437,14 @@
       <table><thead><tr><th>名称</th><th>方向</th><th class="num">数量</th>
         <th class="num">价格</th><th class="num">金额</th><th>时间</th><th>状态</th></tr></thead>
         <tbody id="order-positions"></tbody></table>
+    </div>
+    <div id="order-pane-contracts" class="order-pane" hidden>
+      <div id="contract-position-mode" class="muted" style="margin-bottom:8px"></div>
+      <table><thead><tr><th>名称</th><th>持仓模式</th><th>方向</th>
+        <th class="num">张数</th><th class="num">标的数量</th><th class="num">开仓价</th>
+        <th class="num">标记价</th><th class="num">名义金额</th><th class="num">未实现盈亏</th>
+        <th class="num">杠杆</th><th>状态</th></tr></thead>
+        <tbody id="order-contracts"></tbody></table>
     </div>
     <div id="order-pane-queued" class="order-pane" hidden>
       <table><thead><tr><th>名称</th><th>方向</th><th>最近尝试</th>
@@ -1417,13 +1428,21 @@ function renderOrderCenter(oc, rows) {
   const s = oc.summary || {};
   $('#order-freshness').textContent = oc.live
     ? `实时报价 ${ts(oc.as_of)}` : '实时报价不可用 · 显示账本可得字段';
+  $('#order-asset-groups').innerHTML = (oc.position_groups || []).map(group => `
+    <div class="pnl-card ${group.count ? '' : 'dim'}">
+      <span>${esc(group.label)}</span>
+      <strong>${group.count ?? 0} 仓</strong>
+      <small>名义 ${money(group.notional || 0)}${group.key.startsWith('perp_') ? ' · ' + esc(oc.position_mode_label || '模式未知') : ''}</small>
+    </div>`).join('');
   $('#order-summary').innerHTML = `
-    <div class="pulse-item"><span>当前持仓</span><strong>${s.positions ?? 0}</strong></div>
+    <div class="pulse-item"><span>持仓（现货 / 合约）</span>
+      <strong>${s.spot_positions ?? 0} / ${s.contract_positions ?? 0}</strong></div>
     <div class="pulse-item"><span>排队信号</span><strong>${s.queued_signals ?? 0}</strong></div>
     <div class="pulse-item"><span>24h 拦截 / 未成交</span><strong>${s.blocked_24h ?? 0} / ${s.pending_orders ?? 0}</strong></div>
     <div class="pulse-item"><span>已平仓 ${s.closed_trades ?? 0} 笔 · 净额</span>
       <strong class="${cls(s.closed_net || 0)}">${money(s.closed_net || 0)}</strong></div>`;
-  $('#order-count-positions').textContent = s.positions ?? 0;
+  $('#order-count-positions').textContent = s.spot_positions ?? 0;
+  $('#order-count-contracts').textContent = s.contract_positions ?? 0;
   $('#order-count-queued').textContent = s.queued_signals ?? 0;
   $('#order-count-pending').textContent = s.pending_orders ?? 0;
   $('#order-count-closed').textContent = s.closed_trades ?? 0;
@@ -1435,6 +1454,28 @@ function renderOrderCenter(oc, rows) {
     <td class="num">${maybeUsd(row.notional, 2)}</td>
     <td class="dim">${ts(oc.as_of)}</td><td><span class="chip strategy">持仓</span></td></tr>`).join('')
     || '<tr><td colspan="7" class="dim">当前没有已托管的持仓</td></tr>';
+
+  $('#contract-position-mode').textContent = oc.position_mode_source === 'venue'
+    ? `OKX 当前合约持仓模式：${oc.position_mode_label || '未知'}`
+    : `OKX 合约配置暂不可读；以下来自账本快照。模式：${oc.position_mode_label || '未知'}`;
+  $('#order-contracts').innerHTML = (oc.contract_positions || []).map(row => {
+    const side = String(row.side || '').toLowerCase();
+    const sideText = side === 'long' ? '多单' : (side === 'short' ? '空单' : '—');
+    return `<tr>
+      <td><b>${esc(row.symbol)}</b></td>
+      <td><span class="chip">${esc(oc.position_mode_label || '未知')}</span></td>
+      <td class="${side === 'long' ? 'up' : (side === 'short' ? 'down' : 'dim')}">${sideText}</td>
+      <td class="num">${n(row.contracts, 0)}</td>
+      <td class="num">${n(row.qty, 8)}</td>
+      <td class="num">${maybeUsd(row.entry_price, 6)}</td>
+      <td class="num">${maybeUsd(row.mark_price, 6)}</td>
+      <td class="num">${maybeUsd(row.notional, 2)}</td>
+      <td class="num ${row.unrealized_pnl == null ? 'dim' : cls(row.unrealized_pnl)}">
+        ${row.unrealized_pnl == null ? '—' : money(row.unrealized_pnl)}</td>
+      <td class="num">${row.leverage == null ? '—' : esc(String(row.leverage)) + '×'}</td>
+      <td><span class="chip">${esc(row.status || '持仓')}</span></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="11" class="dim">当前没有合约持仓</td></tr>';
 
   $('#order-queued').innerHTML = (oc.queued || []).map(row => `<tr>
     <td><b>${esc(row.symbol)}</b></td>
@@ -1808,6 +1849,8 @@ async function refresh() {
       as_of: (d.summary.live || {}).read_at || d.generated_at,
       live: !!(d.summary.live || {}).available,
       summary: {
+        spot_positions: (d.summary.live || {}).position_count || d.summary.open_positions || 0,
+        contract_positions: 0,
         positions: (d.summary.live || {}).position_count || d.summary.open_positions || 0,
         queued_signals: 0,
         blocked_24h: 0,
@@ -1819,6 +1862,14 @@ async function refresh() {
       positions: Object.entries((d.summary.live || {}).positions || {}).map(([symbol, qty]) => ({
         symbol, qty, price: null, notional: null, status: '持仓'
       })),
+      position_groups: [
+        {key: 'spot', label: '现货', count: 0, notional: 0},
+        {key: 'perp_long', label: '合约多单', count: 0, notional: 0},
+        {key: 'perp_short', label: '合约空单', count: 0, notional: 0},
+        {key: 'tradfi', label: 'TradFi', count: 0, notional: 0},
+        {key: 'options', label: '期权', count: 0, notional: 0},
+        {key: 'newcoin', label: '新币 / 链上', count: 0, notional: 0}
+      ],
       queued: [], pending_orders: [],
       closed: d.trades.closed || [],
       by_strategy: d.trades.by_strategy || []

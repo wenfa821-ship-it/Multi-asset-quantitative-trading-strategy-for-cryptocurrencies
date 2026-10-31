@@ -2184,7 +2184,11 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('id="view-newcoin-scoring"', html)
         self.assertIn('id="view-newcoin-operations"', html)
         self.assertIn('id="more-toggle"', html)
+        self.assertIn('id="order-asset-groups"', html)
         self.assertIn('id="order-positions"', html)
+        self.assertIn('id="order-contracts"', html)
+        self.assertIn('id="contract-position-mode"', html)
+        self.assertIn('六类资产始终列出', html)
         self.assertIn('id="order-queued"', html)
         self.assertIn('id="order-closed"', html)
         self.assertIn('data-view="pnl"', html)
@@ -2229,14 +2233,42 @@ class DashboardTests(unittest.TestCase):
                 ],
                 "positions": {"BTC/USDT": 0.5},
             }
-            with patch.object(data, "live_venue", return_value=live):
+            swap = {
+                "available": True,
+                "read_at": now,
+                "position_mode": "hedge",
+                "position_mode_label": "分仓（多空双向）",
+                "positions": [{
+                    "symbol": "ETH/USDT:USDT", "side": "short", "contracts": 2.0,
+                    "contract_size": 10.0, "qty": 20.0, "entry_price": 100.0,
+                    "mark_price": 90.0, "notional": 1800.0,
+                    "unrealized_pnl": 200.0, "leverage": 3.0,
+                    "margin_mode": "cross", "status": "持仓", "source": "venue",
+                }],
+            }
+            with patch.object(data, "live_venue", return_value=live), \
+                    patch.object(data, "live_swap_positions", return_value=swap):
                 center = data.order_center()
 
-        self.assertEqual(center["summary"]["positions"], 1)
+        self.assertEqual(center["summary"]["spot_positions"], 1)
+        self.assertEqual(center["summary"]["contract_positions"], 1)
+        self.assertEqual(center["summary"]["positions"], 2)
         self.assertEqual(center["summary"]["queued_signals"], 1)
         self.assertEqual(center["summary"]["pending_orders"], 1)
         self.assertEqual(center["summary"]["closed_trades"], 1)
         self.assertEqual(center["positions"][0]["notional"], 50.0)
+        self.assertEqual(center["position_mode"], "hedge")
+        self.assertEqual(center["contract_positions"][0]["side"], "short")
+        self.assertEqual(center["contract_positions"][0]["unrealized_pnl"], 200.0)
+        groups = {row["key"]: row for row in center["position_groups"]}
+        self.assertEqual(set(groups), {
+            "spot", "perp_long", "perp_short", "tradfi", "options", "newcoin"
+        })
+        self.assertEqual(groups["spot"]["count"], 1)
+        self.assertEqual(groups["perp_short"]["count"], 1)
+        self.assertEqual(groups["tradfi"]["count"], 0)
+        self.assertEqual(groups["options"]["count"], 0)
+        self.assertEqual(groups["newcoin"]["count"], 0)
         self.assertEqual(center["queued"][0]["qty"], 2.0)
         self.assertEqual(center["closed"][0]["symbol"], "BTC/USDT")
 

@@ -143,6 +143,32 @@ def parse_metrics(text: str) -> dict[str, float]:
     return out
 
 
+def inferred_contract_sizes(rows: list[dict[str, Any]]) -> dict[str, float]:
+    """Infer base units per derivative contract from paired order/fill rows."""
+    orders = {
+        str(row["client_order_id"]): row
+        for row in rows
+        if row.get("kind") == "order" and row.get("client_order_id")
+    }
+    filled: dict[str, float] = {}
+    for fill in rows:
+        client_id = fill.get("client_order_id")
+        if fill.get("kind") == "fill" and client_id:
+            filled[str(client_id)] = filled.get(str(client_id), 0.0) + float(
+                fill.get("qty") or 0.0
+            )
+    ratios: dict[str, list[float]] = {}
+    for client_id, order in orders.items():
+        symbol = str(order.get("symbol") or "")
+        qty = filled.get(client_id, 0.0)
+        if ":" not in symbol or qty <= 0:
+            continue
+        ratio = float(order.get("qty") or 0.0) / qty
+        if 1e-8 <= ratio <= 1e8:
+            ratios.setdefault(symbol, []).append(ratio)
+    return {symbol: float(st.median(values)) for symbol, values in ratios.items()}
+
+
 def round_trips(fills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Aggregate each open POSITION into one closed trade, net of both sides' fees.
 
@@ -467,7 +493,9 @@ class DashboardData:
         self._monitor_cache: tuple[float, dict[str, Any]] | None = None
         self._services_cache: tuple[float, dict[str, Any]] | None = None
         self._live_cache: tuple[float, dict[str, Any]] | None = None
+        self._live_swap_cache: tuple[float, dict[str, Any]] | None = None
         self._live_exchange: Any = None
+        self._live_swap_exchange: Any = None
         # 2026-10-12：/api/snapshot 的单飞缓存。原来每个请求都重算一整份（实测进程内
         # 冷 2.7s + 场馆调用 5s），而页面每 15s 轮询、慢的时候还会堆积 5 条并发 →
         # 彼此拖到 60~190 秒，之后就再也追不上轮询节奏了。这里让 N 个并发**共用一次构建**。
@@ -514,6 +542,43 @@ class DashboardData:
         if proxy:
             exchange.proxies = {"http": proxy, "https": proxy}
         self._live_exchange = exchange
+        return exchange
+
+    def _swap_client(self) -> Any:
+        """Build the read-only swap client used by the hedge leg."""
+        if self._live_swap_exchange is not None:
+            return self._live_swap_exchange
+        import ccxt  # type: ignore
+
+        venue_name = self.config.app.hedge_venue
+        if not venue_name:
+            raise RuntimeError("未配置永续 hedge venue")
+        section = self.config.venue(venue_name)
+        api_key = os.environ.get(section.api_key_env, "")
+        secret = os.environ.get(section.secret_env, "")
+        password = os.environ.get(section.password_env, "") if section.password_env else ""
+        if not (api_key and secret):
+            raise RuntimeError(f"缺少 {section.api_key_env} / {section.secret_env}")
+        params: dict[str, Any] = {
+            "apiKey": api_key,
+            "secret": secret,
+            "enableRateLimit": True,
+            "options": {"defaultType": section.market_type},
+        }
+        if password:
+            params["password"] = password
+        exchange = getattr(ccxt, section.exchange_id)(params)
+        if section.sandbox:
+            exchange.set_sandbox_mode(True)
+        proxy = (
+            os.environ.get("HTTPS_PROXY")
+            or os.environ.get("https_proxy")
+            or os.environ.get("HTTP_PROXY")
+            or os.environ.get("http_proxy")
+        )
+        if proxy:
+            exchange.proxies = {"http": proxy, "https": proxy}
+        self._live_swap_exchange = exchange
         return exchange
 
     # ---- live venue read ---------------------------------------------------
@@ -598,6 +663,70 @@ class DashboardData:
             result = {"available": False, "error": f"{type(exc).__name__}: {str(exc)[:120]}"}
 
         self._live_cache = (time.time(), result)
+        return result
+
+    def live_swap_positions(self, *, ttl: float = 15.0) -> dict[str, Any]:
+        """Read derivative positions without changing OKX position mode."""
+        if self._live_swap_cache and (time.time() - self._live_swap_cache[0]) < ttl:
+            return self._live_swap_cache[1]
+        result: dict[str, Any] = {
+            "available": False,
+            "error": "",
+            "position_mode": "unknown",
+            "position_mode_label": "未知",
+            "positions": [],
+        }
+        try:
+            exchange = self._swap_client()
+            mode_code = ""
+            try:
+                config_rows = (exchange.privateGetAccountConfig() or {}).get("data") or []
+                mode_code = str((config_rows[0] if config_rows else {}).get("posMode") or "")
+            except Exception:  # noqa: BLE001 - positions are still useful without config
+                pass
+            if mode_code == "long_short_mode":
+                mode, mode_label = "hedge", "分仓（多空双向）"
+            elif mode_code == "net_mode":
+                mode, mode_label = "net", "合仓（单向净持仓）"
+            else:
+                mode, mode_label = "unknown", "未知"
+            positions: list[dict[str, Any]] = []
+            for row in exchange.fetch_positions() or []:
+                symbol = str(row.get("symbol") or "")
+                contracts = abs(float(row.get("contracts") or 0.0))
+                if not symbol or contracts <= 1e-12:
+                    continue
+                market = exchange.markets.get(symbol) or {}
+                contract_size = float(market.get("contractSize") or 1.0) or 1.0
+                base_qty = contracts * contract_size
+                mark = float(row.get("markPrice") or row.get("last") or 0.0)
+                entry = float(row.get("entryPrice") or 0.0)
+                positions.append({
+                    "symbol": symbol,
+                    "side": str(row.get("side") or "").lower(),
+                    "contracts": round(contracts, 8),
+                    "contract_size": round(contract_size, 8),
+                    "qty": round(base_qty, 12),
+                    "entry_price": round(entry, 12) if entry else None,
+                    "mark_price": round(mark, 12) if mark else None,
+                    "notional": round(base_qty * mark, 2) if mark else None,
+                    "unrealized_pnl": round(float(row.get("unrealizedPnl") or 0.0), 2),
+                    "leverage": row.get("leverage"),
+                    "margin_mode": row.get("marginMode") or "",
+                    "position_id": row.get("id") or "",
+                    "status": "持仓",
+                    "source": "venue",
+                })
+            result.update({
+                "available": True,
+                "position_mode": mode,
+                "position_mode_label": mode_label,
+                "positions": positions,
+                "read_at": int(time.time() * 1000),
+            })
+        except Exception as exc:  # noqa: BLE001 - dashboard must remain readable
+            result["error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+        self._live_swap_cache = (time.time(), result)
         return result
 
     # ---- raw inputs --------------------------------------------------------
@@ -741,6 +870,7 @@ class DashboardData:
         """
         ledger = self._ledger()
         live = self.live_venue()
+        swap = self.live_swap_positions()
         closed = self.trades()
         now_ms = int(time.time() * 1000)
         since_ms = now_ms - 24 * 60 * 60 * 1000
@@ -758,6 +888,83 @@ class DashboardData:
             "notional": item.get("notional"),
             "status": "持仓",
         } for item in position_details]
+        contract_positions = list(swap.get("positions") or [])
+        if not swap.get("available"):
+            equity_rows = [row for row in ledger if row.get("kind") == "equity"]
+            latest_equity = equity_rows[-1] if equity_rows else {}
+            sizes = inferred_contract_sizes(ledger)
+            marks = latest_equity.get("marks") or {}
+            for symbol, raw_qty in (latest_equity.get("positions") or {}).items():
+                if ":" not in str(symbol) or abs(float(raw_qty or 0.0)) < 1e-12:
+                    continue
+                contracts = abs(float(raw_qty))
+                base_symbol = str(symbol).split(":", 1)[0]
+                contract_size = sizes.get(str(symbol), 1.0)
+                mark = float(marks.get(str(symbol)) or marks.get(base_symbol) or 0.0)
+                contract_positions.append({
+                    "symbol": str(symbol),
+                    "side": "long" if float(raw_qty) > 0 else "short",
+                    "contracts": round(contracts, 8),
+                    "contract_size": round(contract_size, 8),
+                    "qty": round(contracts * contract_size, 12),
+                    "entry_price": None,
+                    "mark_price": mark or None,
+                    "notional": round(contracts * contract_size * mark, 2) if mark else None,
+                    "unrealized_pnl": None,
+                    "leverage": None,
+                    "margin_mode": "",
+                    "position_id": "",
+                    "status": "账本持仓",
+                    "source": "ledger_fallback",
+                })
+
+        new_symbols = {
+            symbol for symbol, tier in self.config.symbol_tiers.items() if tier == "new"
+        }
+        members = {
+            name: set(leg.symbols) for name, leg in self.config.risk.legs.items() if leg.symbols
+        }
+        prefixes = {
+            name: leg.symbol_prefix
+            for name, leg in self.config.risk.legs.items()
+            if leg.symbol_prefix
+        }
+
+        def spot_asset(symbol: str) -> str:
+            if symbol.upper().endswith(("-C", "-P")):
+                return "options"
+            if symbol in new_symbols:
+                return "newcoin"
+            if leg_of(symbol, members, prefixes) == "tradfi":
+                return "tradfi"
+            return "spot"
+
+        group_defs = [
+            ("spot", "现货"),
+            ("perp_long", "合约多单"),
+            ("perp_short", "合约空单"),
+            ("tradfi", "TradFi"),
+            ("options", "期权"),
+            ("newcoin", "新币 / 链上"),
+        ]
+        position_groups = {
+            key: {"key": key, "label": label, "positions": [], "notional": 0.0}
+            for key, label in group_defs
+        }
+        for row in positions:
+            row["asset_class"] = spot_asset(str(row["symbol"]))
+            group = position_groups[row["asset_class"]]
+            group["positions"].append(row)
+            group["notional"] += float(row.get("notional") or 0.0)
+        for row in contract_positions:
+            key = "perp_long" if str(row.get("side")) == "long" else "perp_short"
+            row["asset_class"] = key
+            group = position_groups[key]
+            group["positions"].append(row)
+            group["notional"] += float(row.get("notional") or 0.0)
+        for group in position_groups.values():
+            group["count"] = len(group["positions"])
+            group["notional"] = round(float(group["notional"]), 2)
 
         # Repeated risk refusals are one queued intent, not N independent rows.
         queued: dict[str, dict[str, Any]] = {}
@@ -859,10 +1066,15 @@ class DashboardData:
         pending_orders.sort(key=lambda row: row["ts"], reverse=True)
 
         return {
-            "as_of": int(live.get("read_at") or now_ms),
-            "live": bool(live.get("available")),
+            "as_of": int(swap.get("read_at") or live.get("read_at") or now_ms),
+            "live": bool(live.get("available") or swap.get("available")),
+            "position_mode": swap.get("position_mode", "unknown"),
+            "position_mode_label": swap.get("position_mode_label", "未知"),
+            "position_mode_source": "venue" if swap.get("available") else "ledger_fallback",
             "summary": {
-                "positions": len(positions),
+                "spot_positions": len(positions),
+                "contract_positions": len(contract_positions),
+                "positions": len(positions) + len(contract_positions),
                 "queued_signals": len(queued_rows),
                 "blocked_24h": blocked_total,
                 "pending_orders": len(pending_orders),
@@ -871,6 +1083,8 @@ class DashboardData:
                 "closed_win_rate": closed.get("win_rate", 0.0),
             },
             "positions": positions,
+            "contract_positions": contract_positions,
+            "position_groups": list(position_groups.values()),
             "queued": queued_rows,
             "pending_orders": pending_orders,
             "closed": closed.get("closed", []),
