@@ -2161,7 +2161,9 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("<title>HS · 多资产组合量化交易策略 / 数字货币</title>", html)
         self.assertIn('<span class="brand-mark">HS</span>', html)
         self.assertIn("<h1>多资产组合量化交易策略</h1>", html)
-        self.assertIn('<span class="brand-sub">数字货币</span>', html)
+        self.assertIn('<div class="brand-sub"><b>数字货币</b>', html)
+        for market in ("现货", "合约", "TradFi", "期权", "新币 / 链上"):
+            self.assertIn(f'<span class="brand-market">{market}</span>', html)
         self.assertIn('class="header-shell"', html)
         self.assertIn('class="header-primary"', html)
         self.assertIn('class="header-status"', html)

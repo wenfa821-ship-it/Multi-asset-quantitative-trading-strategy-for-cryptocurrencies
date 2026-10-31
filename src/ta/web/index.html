@@ -26,15 +26,21 @@
     backdrop-filter:blur(18px) saturate(140%);border-bottom:1px solid rgba(83,112,137,.34);
     box-shadow:0 8px 30px rgba(0,0,0,.2)}
   .header-shell{width:100%;max-width:1480px;margin:0 auto;padding:10px 24px 0}
-  .header-primary{display:grid;grid-template-columns:minmax(210px,.7fr) minmax(430px,1.35fr) auto;
+  .header-primary{display:grid;grid-template-columns:minmax(300px,.8fr) minmax(390px,1.25fr) auto;
     align-items:center;gap:20px;min-height:46px}
-  .brand{display:flex;align-items:center;gap:10px;min-width:190px}
-  .brand-mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;
+  .brand{display:flex;align-items:center;gap:12px;min-width:290px}
+  .brand-copy{min-width:0}
+  .brand-mark{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;flex:0 0 auto;
     background:linear-gradient(145deg,var(--accent),var(--accent2));color:#07111a;
-    font-weight:850;font-size:12px;letter-spacing:.6px;box-shadow:0 0 24px rgba(97,200,255,.22)}
+    font-weight:900;font-size:14px;letter-spacing:.7px;box-shadow:0 0 28px rgba(97,200,255,.26)}
   h1{font-size:16px;margin:0;font-weight:720;letter-spacing:.2px}
-  .brand h1{font-size:15px;white-space:nowrap}
-  .brand-sub{display:block;color:var(--dim);font-size:10px;letter-spacing:1.2px;text-transform:uppercase}
+  .brand h1{font-size:19px;font-weight:780;line-height:1.2;white-space:nowrap;letter-spacing:-.15px}
+  .brand-sub{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:5px;
+    color:#b9cad7;font-size:11px;letter-spacing:.15px;text-transform:none}
+  .brand-sub>b{font-weight:720;margin-right:2px}
+  .brand-market{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;
+    border:1px solid rgba(97,200,255,.25);background:rgba(97,200,255,.07);
+    color:#b9dff2;font-size:9.5px;font-weight:620;letter-spacing:.15px;line-height:1.45}
   .badge{padding:3px 9px;border-radius:999px;font-size:11px;font-weight:650;border:1px solid}
   .ok{color:var(--up);border-color:#1f6f36;background:#0f2417}
   .bad{color:var(--crit);border-color:#7a2621;background:#2a1312}
@@ -225,6 +231,7 @@
   @media(max-width:1000px){
     .header-shell{padding:10px 16px 0}.brand{min-width:0}
     .header-primary{grid-template-columns:minmax(0,1fr) auto;gap:9px 14px}
+    .brand h1{font-size:18px}
     .app-nav{grid-column:1/-1;grid-row:2;max-width:none;justify-content:flex-start;flex-wrap:wrap;overflow:visible}
     .header-status{flex-wrap:wrap;gap:5px 12px;white-space:normal}
     .header-status>span+span::before{display:none}
@@ -233,8 +240,8 @@
     .equity-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   }
   @media(max-width:620px){
-    .header-shell{padding:9px 14px 0}.brand-mark{width:30px;height:30px}
-    .brand-sub{display:none}.header-actions .readonly{display:none}
+    .header-shell{padding:9px 14px 0}.brand-mark{width:38px;height:38px;border-radius:10px}
+    .brand h1{font-size:16px}.brand-sub{font-size:10px}.header-actions .readonly{display:none}
     .app-nav>button,.nav-more>button{padding:7px 10px;font-size:11.5px}
     section{padding:14px;border-radius:12px}
     .equity-value{font-size:21px}.equity-grid{grid-template-columns:1fr}
@@ -255,8 +262,13 @@
 <header>
   <div class="header-shell">
     <div class="header-primary">
-      <div class="brand"><span class="brand-mark">HS</span><div><h1>多资产组合量化交易策略</h1>
-        <span class="brand-sub">数字货币</span></div></div>
+      <div class="brand"><span class="brand-mark">HS</span><div class="brand-copy">
+        <h1>多资产组合量化交易策略</h1>
+        <div class="brand-sub"><b>数字货币</b>
+          <span class="brand-market">现货</span><span class="brand-market">合约</span>
+          <span class="brand-market">TradFi</span><span class="brand-market">期权</span>
+          <span class="brand-market">新币 / 链上</span></div>
+      </div></div>
       <nav class="app-nav" aria-label="策略工作区与页面">
         <div class="workspace-switch" role="tablist" aria-label="策略分类">
           <button data-workspace="portfolio" class="active">多资产组合策略</button>
