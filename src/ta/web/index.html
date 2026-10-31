@@ -427,24 +427,17 @@
     <div id="order-summary" class="order-summary"></div>
     <div id="order-tabs" class="subtabs" role="tablist" aria-label="订单中心分类">
       <button data-order-view="positions" class="active">当前持仓 <b id="order-count-positions">0</b></button>
-      <button data-order-view="contracts">合约持仓 <b id="order-count-contracts">0</b></button>
       <button data-order-view="queued">排队信号 <b id="order-count-queued">0</b></button>
       <button data-order-view="pending">未成交委托 <b id="order-count-pending">0</b></button>
       <button data-order-view="closed">已平仓 <b id="order-count-closed">0</b></button>
       <button data-order-view="activity">事件流</button>
     </div>
     <div id="order-pane-positions" class="order-pane">
-      <table><thead><tr><th>名称</th><th>方向</th><th class="num">数量</th>
-        <th class="num">价格</th><th class="num">金额</th><th>时间</th><th>状态</th></tr></thead>
+      <div id="order-position-mode" class="muted" style="margin-bottom:8px"></div>
+      <table><thead><tr><th>资产类别</th><th>名称</th><th>方向</th>
+        <th class="num">数量</th><th class="num">价格</th><th class="num">金额</th>
+        <th class="num">未实现盈亏</th><th>时间</th><th>状态</th></tr></thead>
         <tbody id="order-positions"></tbody></table>
-    </div>
-    <div id="order-pane-contracts" class="order-pane" hidden>
-      <div id="contract-position-mode" class="muted" style="margin-bottom:8px"></div>
-      <table><thead><tr><th>名称</th><th>持仓模式</th><th>方向</th>
-        <th class="num">张数</th><th class="num">标的数量</th><th class="num">开仓价</th>
-        <th class="num">标记价</th><th class="num">名义金额</th><th class="num">未实现盈亏</th>
-        <th class="num">杠杆</th><th>状态</th></tr></thead>
-        <tbody id="order-contracts"></tbody></table>
     </div>
     <div id="order-pane-queued" class="order-pane" hidden>
       <table><thead><tr><th>名称</th><th>方向</th><th>最近尝试</th>
@@ -1072,6 +1065,8 @@ function renderNewcoin(nc) {
 }
 
   let AUDIT = [], FILTER = 'all';
+  let CURRENT_SNAPSHOT = null, LAST_NEWCOIN = null, LAST_ONCHAIN = null, LAST_MONITOR = null;
+  let supplementRefreshing = false, lastSupplementAt = 0;
   // Set from services.jobs before the summary renders. Distinguishes a loop that
   // was *deliberately* taken down (launchd job unloaded - e.g. the 2026-10-07
   // suspension recorded in README 23.7) from one that is loaded but whose
@@ -1441,41 +1436,58 @@ function renderOrderCenter(oc, rows) {
     <div class="pulse-item"><span>24h 拦截 / 未成交</span><strong>${s.blocked_24h ?? 0} / ${s.pending_orders ?? 0}</strong></div>
     <div class="pulse-item"><span>已平仓 ${s.closed_trades ?? 0} 笔 · 净额</span>
       <strong class="${cls(s.closed_net || 0)}">${money(s.closed_net || 0)}</strong></div>`;
-  $('#order-count-positions').textContent = s.spot_positions ?? 0;
-  $('#order-count-contracts').textContent = s.contract_positions ?? 0;
+  $('#order-count-positions').textContent = s.positions ?? 0;
   $('#order-count-queued').textContent = s.queued_signals ?? 0;
   $('#order-count-pending').textContent = s.pending_orders ?? 0;
   $('#order-count-closed').textContent = s.closed_trades ?? 0;
 
-  $('#order-positions').innerHTML = (oc.positions || []).map(row => `<tr>
-    <td><b>${esc(row.symbol)}</b></td><td class="order-side-buy">持有</td>
-    <td class="num">${n(row.qty, 8)}</td>
-    <td class="num">${maybeUsd(row.price, 6)}</td>
-    <td class="num">${maybeUsd(row.notional, 2)}</td>
-    <td class="dim">${ts(oc.as_of)}</td><td><span class="chip strategy">持仓</span></td></tr>`).join('')
-    || '<tr><td colspan="7" class="dim">当前没有已托管的持仓</td></tr>';
-
-  $('#contract-position-mode').textContent = oc.position_mode_source === 'venue'
+  const groupLabels = Object.fromEntries(
+    (oc.position_groups || []).map(group => [group.key, group.label]));
+  const classOrder = {
+    spot: 0, perp_long: 1, perp_short: 2, tradfi: 3, options: 4, newcoin: 5
+  };
+  const currentRows = [
+    ...(oc.positions || []).map(row => ({
+      ...row,
+      assetClass: row.asset_class || 'spot',
+      direction: '持有',
+      unrealizedPnl: null,
+      contracts: null,
+    })),
+    ...(oc.contract_positions || []).map(row => ({
+      ...row,
+      assetClass: row.asset_class || (
+        String(row.side || '').toLowerCase() === 'long' ? 'perp_long' : 'perp_short'),
+      direction: String(row.side || '').toLowerCase() === 'long' ? '多单'
+        : (String(row.side || '').toLowerCase() === 'short' ? '空单' : '—'),
+      price: row.mark_price,
+      unrealizedPnl: row.unrealized_pnl,
+    })),
+  ].sort((a, b) =>
+    (classOrder[a.assetClass] ?? 99) - (classOrder[b.assetClass] ?? 99)
+    || Number(b.notional || 0) - Number(a.notional || 0));
+  $('#order-position-mode').textContent = oc.position_mode_source === 'venue'
     ? `OKX 当前合约持仓模式：${oc.position_mode_label || '未知'}`
     : `OKX 合约配置暂不可读；以下来自账本快照。模式：${oc.position_mode_label || '未知'}`;
-  $('#order-contracts').innerHTML = (oc.contract_positions || []).map(row => {
-    const side = String(row.side || '').toLowerCase();
-    const sideText = side === 'long' ? '多单' : (side === 'short' ? '空单' : '—');
+  $('#order-positions').innerHTML = currentRows.map(row => {
+    const assetClass = row.assetClass || 'spot';
+    const directionClass = row.direction === '多单' ? 'up'
+      : (row.direction === '空单' ? 'down' : 'order-side-buy');
+    const contractNote = row.contracts == null ? ''
+      : `<small class="dim" style="display:block">${n(row.contracts, 0)} 张 · ${esc(oc.position_mode_label || '')}</small>`;
     return `<tr>
-      <td><b>${esc(row.symbol)}</b></td>
-      <td><span class="chip">${esc(oc.position_mode_label || '未知')}</span></td>
-      <td class="${side === 'long' ? 'up' : (side === 'short' ? 'down' : 'dim')}">${sideText}</td>
-      <td class="num">${n(row.contracts, 0)}</td>
+      <td><span class="chip ${assetClass === 'spot' ? 'strategy' : ''}">${esc(groupLabels[assetClass] || assetClass)}</span></td>
+      <td><b>${esc(row.symbol)}</b>${contractNote}</td>
+      <td class="${directionClass}">${esc(row.direction || '—')}</td>
       <td class="num">${n(row.qty, 8)}</td>
-      <td class="num">${maybeUsd(row.entry_price, 6)}</td>
-      <td class="num">${maybeUsd(row.mark_price, 6)}</td>
+      <td class="num">${maybeUsd(row.price, 6)}</td>
       <td class="num">${maybeUsd(row.notional, 2)}</td>
-      <td class="num ${row.unrealized_pnl == null ? 'dim' : cls(row.unrealized_pnl)}">
-        ${row.unrealized_pnl == null ? '—' : money(row.unrealized_pnl)}</td>
-      <td class="num">${row.leverage == null ? '—' : esc(String(row.leverage)) + '×'}</td>
+      <td class="num ${row.unrealizedPnl == null ? 'dim' : cls(row.unrealizedPnl)}">
+        ${row.unrealizedPnl == null ? '—' : money(row.unrealizedPnl)}</td>
+      <td class="dim">${ts(oc.as_of)}</td>
       <td><span class="chip">${esc(row.status || '持仓')}</span></td>
     </tr>`;
-  }).join('') || '<tr><td colspan="11" class="dim">当前没有合约持仓</td></tr>';
+  }).join('') || '<tr><td colspan="9" class="dim">当前没有已托管的持仓</td></tr>';
 
   $('#order-queued').innerHTML = (oc.queued || []).map(row => `<tr>
     <td><b>${esc(row.symbol)}</b></td>
@@ -1828,13 +1840,56 @@ function renderArtifacts(list) {
     <td class="num dim">${size(a.bytes)}</td><td class="dim">${ts(a.mtime)}</td></tr>`).join('');
 }
 
+async function refreshSupplemental() {
+  if (supplementRefreshing || Date.now() - lastSupplementAt < 60000) return;
+  supplementRefreshing = true;
+  try {
+    await Promise.allSettled([
+      fetch(API_BASE + '/api/audit?t=' + Date.now()).then(async response => {
+        if (!response.ok) return;
+        const nextAudit = await response.json();
+        AUDIT = Array.isArray(nextAudit) ? nextAudit : [];
+        renderAuditFilter();
+        renderAudit();
+      }),
+      fetch(API_BASE + '/api/newcoin?t=' + Date.now()).then(async response => {
+        if (!response.ok) return;
+        LAST_NEWCOIN = await response.json();
+        renderNewcoin(LAST_NEWCOIN);
+        if (CURRENT_SNAPSHOT) {
+          CURRENT_SNAPSHOT.newcoin = LAST_NEWCOIN;
+          renderDecisions(CURRENT_SNAPSHOT);
+        }
+      }),
+      fetch(API_BASE + '/api/onchain?t=' + Date.now()).then(async response => {
+        if (!response.ok) return;
+        LAST_ONCHAIN = await response.json();
+        renderOnchain(LAST_ONCHAIN);
+        if (CURRENT_SNAPSHOT) CURRENT_SNAPSHOT.onchain = LAST_ONCHAIN;
+      }),
+      fetch(API_BASE + '/api/monitor?t=' + Date.now()).then(async response => {
+        if (!response.ok) return;
+        LAST_MONITOR = await response.json();
+        renderMonitor(LAST_MONITOR);
+        if (CURRENT_SNAPSHOT) CURRENT_SNAPSHOT.monitor = LAST_MONITOR;
+      }),
+    ]);
+    lastSupplementAt = Date.now();
+  } catch (e) {
+    // 补充数据失败时保留当前视图，核心看板仍可用。
+  } finally {
+    supplementRefreshing = false;
+  }
+}
+
 async function refresh() {
   try {
     // Cache-buster in the query string rather than a Cache-Control request
     // header: a header would trigger a CORS preflight, a query param does not.
-    const r = await fetch(API_BASE + '/api/snapshot?t=' + Date.now());
+    const r = await fetch(API_BASE + '/api/snapshot?compact=1&t=' + Date.now());
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
+    CURRENT_SNAPSHOT = d;
     const runnerJob = ((d.services && d.services.jobs) || [])
       .find(j => String(j.label || '').endsWith('.runner'));
     RUNNER_LOADED = runnerJob ? !!runnerJob.loaded : null;
@@ -1876,21 +1931,24 @@ async function refresh() {
     };
     renderOrderCenter(orderCenter, d.timeline);
     renderAssetPnl(d.asset_pnl);
-    renderOnchain(d.onchain);
+    if (LAST_ONCHAIN) renderOnchain(LAST_ONCHAIN);
     renderOptions(d.options);
     renderCarry(d.carry);
-    renderMonitor(d.monitor);
+    if (LAST_MONITOR) renderMonitor(LAST_MONITOR);
     renderServices(d.services);
     renderThresholds(d.services);
     renderRefit(d.refit);
     renderArtifacts(d.artifacts);
     renderDecisions(d);
     renderReadiness(d);
-    renderNewcoin(d.newcoin);
-    if (AUDIT.length !== d.audit.length) { AUDIT = d.audit; renderAuditFilter(); }
+    if (LAST_NEWCOIN) {
+      renderNewcoin(LAST_NEWCOIN);
+      renderDecisions({ ...d, newcoin: LAST_NEWCOIN });
+    }
     renderAudit();
     $('#updated').textContent = '更新于 ' + new Date(d.generated_at).toLocaleTimeString('zh-CN');
     if (!SERVED) $('#freshness').textContent = '(从磁盘打开的页面 · 数据来自 ' + DASHBOARD_URL + ') ' + $('#freshness').textContent;
+    refreshSupplemental();
   } catch (e) {
     if (!SERVED) { showNotServed(); return; }
     const el = $('#health'); el.className = 'badge bad'; el.textContent = '看板取数失败';

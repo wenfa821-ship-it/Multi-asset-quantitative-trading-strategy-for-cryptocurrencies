@@ -33,16 +33,23 @@ import time
 import tomllib
 from bisect import bisect_right
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
+from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 from .config import Config
 from .risk.engine import leg_of
 from .risk_budget import build_risk_budget
 from .strategy_policy import strategy_admission
+
+try:
+    import orjson as _orjson
+except ImportError:  # pragma: no cover - stdlib remains the portable fallback
+    _orjson = None
 
 MAX_TIMELINE = 400
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -112,6 +119,7 @@ def read_jsonl(path: Path, *, limit: int | None = None) -> list[dict[str, Any]]:
     """
     if not path.exists():
         return []
+    loads = _orjson.loads if _orjson is not None else json.loads
     rows: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -119,8 +127,8 @@ def read_jsonl(path: Path, *, limit: int | None = None) -> list[dict[str, Any]]:
             if not line:
                 continue
             try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
+                rows.append(loads(line))
+            except (ValueError, json.JSONDecodeError):
                 continue
     if limit is not None and len(rows) > limit:
         rows = rows[-limit:]
@@ -488,19 +496,35 @@ class DashboardData:
         self.ledger_path = self.config.data_dir / f"ledger.{venue}.jsonl"
         self.alerts_path = self.config.log_dir / "alerts.jsonl"
         self.max_rows = max_rows
-        self._onchain_cache: tuple[float, dict[str, Any]] | None = None
+        self._onchain_caches: dict[bool, tuple[float, dict[str, Any]]] = {}
         self._carry_cache: tuple[float, dict[str, Any]] | None = None
         self._monitor_cache: tuple[float, dict[str, Any]] | None = None
         self._services_cache: tuple[float, dict[str, Any]] | None = None
         self._live_cache: tuple[float, dict[str, Any]] | None = None
         self._live_swap_cache: tuple[float, dict[str, Any]] | None = None
+        self._newcoin_cache: tuple[float, dict[str, Any]] | None = None
+        self._audit_cache: tuple[tuple[int, int], list[dict[str, Any]]] | None = None
+        self._ledger_cache: tuple[tuple[int, int], list[dict[str, Any]]] | None = None
+        self._alerts_cache: tuple[tuple[int, int], list[dict[str, Any]]] | None = None
+        self._trades_cache: tuple[tuple[int, int], dict[str, Any]] | None = None
+        self._ledger_lock = threading.Lock()
+        self._alerts_lock = threading.Lock()
         self._live_exchange: Any = None
         self._live_swap_exchange: Any = None
         # 2026-10-12：/api/snapshot 的单飞缓存。原来每个请求都重算一整份（实测进程内
         # 冷 2.7s + 场馆调用 5s），而页面每 15s 轮询、慢的时候还会堆积 5 条并发 →
         # 彼此拖到 60~190 秒，之后就再也追不上轮询节奏了。这里让 N 个并发**共用一次构建**。
-        self._snap_cache: tuple[float, dict[str, Any]] | None = None
+        self._snap_caches: dict[bool, tuple[float, dict[str, Any]]] = {}
         self._snap_lock = threading.Lock()
+        self._snap_refreshing: set[bool] = set()
+
+    @staticmethod
+    def _file_signature(path: Path) -> tuple[int, int] | None:
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        return stat.st_mtime_ns, stat.st_size
 
     def _live_client(self) -> Any:
         """Build the venue client ONCE and reuse it.
@@ -731,10 +755,26 @@ class DashboardData:
 
     # ---- raw inputs --------------------------------------------------------
     def _ledger(self) -> list[dict[str, Any]]:
-        return read_jsonl(self.ledger_path, limit=self.max_rows)
+        signature = self._file_signature(self.ledger_path)
+        if signature is None:
+            return []
+        with self._ledger_lock:
+            if self._ledger_cache and self._ledger_cache[0] == signature:
+                return self._ledger_cache[1]
+            rows = read_jsonl(self.ledger_path, limit=self.max_rows)
+            self._ledger_cache = (signature, rows)
+            return rows
 
     def _alerts(self) -> list[dict[str, Any]]:
-        return read_jsonl(self.alerts_path, limit=self.max_rows)
+        signature = self._file_signature(self.alerts_path)
+        if signature is None:
+            return []
+        with self._alerts_lock:
+            if self._alerts_cache and self._alerts_cache[0] == signature:
+                return self._alerts_cache[1]
+            rows = read_jsonl(self.alerts_path, limit=self.max_rows)
+            self._alerts_cache = (signature, rows)
+            return rows
 
     def live_metrics(self) -> dict[str, float]:
         try:
@@ -744,7 +784,7 @@ class DashboardData:
             return {}
 
     # ---- views -------------------------------------------------------------
-    def summary(self) -> dict[str, Any]:
+    def summary(self, *, live: dict[str, Any] | None = None) -> dict[str, Any]:
         ledger = self._ledger()
         metrics = self.live_metrics()
         equity = [e for e in ledger if e.get("kind") == "equity"]
@@ -773,7 +813,7 @@ class DashboardData:
             "cash": metrics.get("ta_cash", 0.0),
             "as_of": as_of,
             "age_seconds": round(max(0.0, time.time() - as_of / 1000.0), 1) if as_of else None,
-            "live": self.live_venue(),
+            "live": live if live is not None else self.live_venue(),
             "equity_start": first,
             "equity_delta": round(last - first, 2),
             "return_pct": round(100.0 * (last - first) / first, 4) if first else 0.0,
@@ -824,6 +864,9 @@ class DashboardData:
         }
 
     def trades(self) -> dict[str, Any]:
+        signature = self._file_signature(self.ledger_path)
+        if signature is not None and self._trades_cache and self._trades_cache[0] == signature:
+            return self._trades_cache[1]
         fills = [e for e in self._ledger() if e.get("kind") == "fill"]
         closed = round_trips(fills)
         wins = [t for t in closed if t["net"] > 0]
@@ -847,7 +890,7 @@ class DashboardData:
                 "win_rate": round(100.0 * row["wins"] / count, 1) if count else 0.0,
             })
         by_strategy.sort(key=lambda row: (-row["net"], row["strategy"]))
-        return {
+        result = {
             "closed": closed[::-1],  # newest first
             "count": len(closed),
             "wins": len(wins),
@@ -859,8 +902,17 @@ class DashboardData:
             "worst": min((t["net"] for t in closed), default=0.0),
             "by_strategy": by_strategy,
         }
+        if signature is not None:
+            self._trades_cache = (signature, result)
+        return result
 
-    def order_center(self) -> dict[str, Any]:
+    def order_center(
+        self,
+        *,
+        trades: dict[str, Any] | None = None,
+        live: dict[str, Any] | None = None,
+        swap: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """One normalized view for positions, queued signals and order history.
 
         The old page spread this information over KPIs, the closed-trade table
@@ -869,9 +921,15 @@ class DashboardData:
         needs: symbol, time, quantity, amount and state.
         """
         ledger = self._ledger()
-        live = self.live_venue()
-        swap = self.live_swap_positions()
-        closed = self.trades()
+        if live is None or swap is None:
+            with ThreadPoolExecutor(
+                max_workers=2, thread_name_prefix="ta-order-live"
+            ) as pool:
+                live_future = pool.submit(self.live_venue)
+                swap_future = pool.submit(self.live_swap_positions)
+                live = live if live is not None else live_future.result()
+                swap = swap if swap is not None else swap_future.result()
+        closed = trades if trades is not None else self.trades()
         now_ms = int(time.time() * 1000)
         since_ms = now_ms - 24 * 60 * 60 * 1000
 
@@ -1368,12 +1426,12 @@ class DashboardData:
         out.sort(key=lambda s: (not s["enabled"], s["name"]))
         return out
 
-    def risk_limits(self) -> dict[str, Any]:
+    def risk_limits(self, *, summary: dict[str, Any] | None = None) -> dict[str, Any]:
         risk = self.config.risk
         per_trade = risk.per_trade
         account = risk.account
         circuit = risk.circuit
-        equity = self.summary()["equity"] or 0.0
+        equity = (summary if summary is not None else self.summary())["equity"] or 0.0
 
         def usd(pct: float) -> float:
             return round(equity * pct / 100.0, 2)
@@ -1445,8 +1503,15 @@ class DashboardData:
         )
 
     def audit(self) -> list[dict[str, Any]]:
-        rows = read_jsonl(self.root / "docs" / "changelog.jsonl")
+        path = self.root / "docs" / "changelog.jsonl"
+        signature = self._file_signature(path)
+        if signature is None:
+            return []
+        if self._audit_cache and self._audit_cache[0] == signature:
+            return self._audit_cache[1]
+        rows = read_jsonl(path)
         rows.sort(key=lambda r: str(r.get("ts") or ""), reverse=True)
+        self._audit_cache = (signature, rows)
         return rows
 
     def decisions(self) -> dict[str, Any]:
@@ -1684,11 +1749,18 @@ class DashboardData:
             ),
         }
 
-    def onchain(self) -> dict[str, Any]:
-        # Cached for a minute: the page polls every 15s and the watchdog every
-        # minute, and this walks the whole 13k-row store to get zero_change.
-        if self._onchain_cache and (time.time() - self._onchain_cache[0]) < 60.0:
-            return self._onchain_cache[1]
+    def onchain(self, *, include_study: bool = True) -> dict[str, Any]:
+        # The research pass walks the whole snapshots store. Keep it off the core
+        # request path and reuse a successful pass for 15 minutes; the cheap view
+        # only reads the watchlist plus the store's line count/mtime.
+        if not include_study:
+            heavy = self._onchain_caches.get(True)
+            if heavy and (time.time() - heavy[0]) < 900.0:
+                return heavy[1]
+        ttl = 900.0 if include_study else 15.0
+        cached = self._onchain_caches.get(include_study)
+        if cached and (time.time() - cached[0]) < ttl:
+            return cached[1]
         watchlist = self.config.path("data/onchain/watchlist.json")
         candidates: list[dict[str, Any]] = []
         if watchlist.exists():
@@ -1711,7 +1783,7 @@ class DashboardData:
             "store_mtime": int(store.stat().st_mtime * 1000) if store.exists() else 0,
             "zero_change": None,
         }
-        if store.exists():
+        if include_study and store.exists():
             try:
                 from .onchain.study import dedupe_rows, zero_change_ratio
 
@@ -1724,7 +1796,7 @@ class DashboardData:
                 payload["zero_change"] = zero_change_ratio(rows)
             except Exception:  # noqa: BLE001 - the panel is context, never fatal
                 payload["zero_change"] = None
-        self._onchain_cache = (time.time(), payload)
+        self._onchain_caches[include_study] = (time.time(), payload)
         return payload
 
     def funding_basis(self, hours: float = 24.0) -> dict[str, Any]:
@@ -2258,7 +2330,9 @@ class DashboardData:
                     "unmanaged_notional_usd", "warn", "出现非托管敞口",
                     effective, limits["unmanaged_notional_usd"], " USD",
                 )
-        zero_change = (self.onchain().get("zero_change") or {}).get("unchanged_fraction")
+        zero_change = (
+            self.onchain(include_study=False).get("zero_change") or {}
+        ).get("unchanged_fraction")
         if zero_change is not None and zero_change * 100.0 >= limits["onchain_zero_change_pct"]:
             add(
                 "onchain_zero_change_pct", "info", "链上样本零变动占比过高",
@@ -2268,7 +2342,9 @@ class DashboardData:
         # nothing said so - the only freshness rule was in the human巡检 prompt.
         # `store_mtime` is the snapshot file's own mtime, so this catches a stalled
         # loop, a hung request and a dead process alike (and does not care why).
-        store_mtime = float(self.onchain().get("store_mtime") or 0.0)
+        store_mtime = float(
+            self.onchain(include_study=False).get("store_mtime") or 0.0
+        )
         if store_mtime > 0:
             stale_min = (time.time() * 1000.0 - store_mtime) / 60_000.0
             if stale_min >= limits["onchain_stale_minutes"]:
@@ -2318,7 +2394,13 @@ class DashboardData:
             return False
 
     # ---- one payload for the page -----------------------------------------
-    def snapshot_cached(self, ttl: float = 5.0) -> dict[str, Any]:
+    def snapshot_cached(
+        self,
+        ttl: float = 20.0,
+        *,
+        max_stale: float = 0.0,
+        compact: bool = False,
+    ) -> dict[str, Any]:
         """`snapshot()` 的单飞 + 短 TTL 版本 —— HTTP 层用这个，别直接调 `snapshot()`。
 
         2026-10-12 实测：进程内整份快照冷 2.7s（其中场馆调用 5s 级、缓存 15s），
@@ -2327,44 +2409,97 @@ class DashboardData:
         这里做两件事：① TTL 内的请求直接吃缓存；② 缓存过期时只有**一个**线程构建，
         其余等待后复用结果（单飞），所以并发数不再放大成本。
         """
-        now = time.time()
-        if self._snap_cache and (now - self._snap_cache[0]) < ttl:
-            return self._snap_cache[1]
+        background = False
         with self._snap_lock:
             now = time.time()
-            if self._snap_cache and (now - self._snap_cache[0]) < ttl:
-                return self._snap_cache[1]
-            payload = self.snapshot()
-            self._snap_cache = (time.time(), payload)
-            return payload
+            cached = self._snap_caches.get(compact)
+            if cached and (now - cached[0]) < ttl:
+                return cached[1]
+            if cached and max_stale > 0 and (now - cached[0]) < max_stale:
+                if compact not in self._snap_refreshing:
+                    self._snap_refreshing.add(compact)
+                    background = True
+                payload = cached[1]
+            else:
+                payload = self.snapshot(compact=True) if compact else self.snapshot()
+                self._snap_caches[compact] = (time.time(), payload)
+                return payload
+        if background:
+            threading.Thread(
+                target=self._refresh_snapshot_cache,
+                args=(compact,),
+                daemon=True,
+                name=f"ta-dashboard-snapshot-{compact}",
+            ).start()
+        return payload
 
-    def snapshot(self) -> dict[str, Any]:
-        newcoin = self.newcoin()
-        return {
+    def _refresh_snapshot_cache(self, compact: bool) -> None:
+        try:
+            with self._snap_lock:
+                payload = self.snapshot(compact=True) if compact else self.snapshot()
+                self._snap_caches[compact] = (time.time(), payload)
+        finally:
+            with self._snap_lock:
+                self._snap_refreshing.discard(compact)
+
+    def snapshot(self, *, compact: bool = False) -> dict[str, Any]:
+        started = time.perf_counter()
+        timings: dict[str, float] = {}
+
+        def timed(name: str, fn: Any) -> Any:
+            step_started = time.perf_counter()
+            value = fn()
+            timings[name] = round((time.perf_counter() - step_started) * 1000, 1)
+            return value
+
+        live_started = time.perf_counter()
+        with ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="ta-snapshot-live"
+        ) as pool:
+            live_future = pool.submit(self.live_venue)
+            swap_future = pool.submit(self.live_swap_positions)
+            live = live_future.result()
+            swap = swap_future.result()
+        timings["live_prefetch"] = round(
+            (time.perf_counter() - live_started) * 1000, 1
+        )
+        newcoin = timed("newcoin", self.newcoin)
+        summary = timed("summary", self.summary)
+        trades = timed("trades", self.trades)
+        payload = {
             "generated_at": int(__import__("time").time() * 1000),
-            "summary": self.summary(),
-            "equity": self.equity_series(),
-            "trades": self.trades(),
-            "order_center": self.order_center(),
-            "asset_pnl": self.asset_pnl(newcoin),
-            "timeline": self.timeline(),
-            "strategies": self.strategies(),
-            "risk": self.risk_limits(),
-            "risk_budget": self.risk_budget(),
-            "audit": self.audit(),
-            "artifacts": self.artifacts(),
-            "refit": self.refit_history(),
-            "onchain": self.onchain(),
-            "carry": self.carry(),
-            "options": self.options(),
-            "monitor": self.monitor(),
-            "redflags": self.redflags(),
-            "decisions": self.decisions(),
-            "readiness": self.readiness(),
-            "services": self.services(),
-            "provenance": self.provenance(),
-            "newcoin": newcoin,
+            "summary": summary,
+            "equity": timed("equity", self.equity_series),
+            "trades": trades,
+            "order_center": timed(
+                "order_center",
+                lambda: self.order_center(trades=trades, live=live, swap=swap),
+            ),
+            "asset_pnl": timed("asset_pnl", lambda: self.asset_pnl(newcoin)),
+            "timeline": timed("timeline", self.timeline),
+            "strategies": timed("strategies", self.strategies),
+            "risk": timed("risk", lambda: self.risk_limits(summary=summary)),
+            "risk_budget": timed("risk_budget", self.risk_budget),
+            "artifacts": timed("artifacts", self.artifacts),
+            "refit": timed("refit", self.refit_history),
+            "carry": timed("carry", self.carry),
+            "options": timed("options", self.options),
+            "redflags": timed("redflags", self.redflags),
+            "decisions": timed("decisions", self.decisions),
+            "readiness": timed("readiness", self.readiness),
+            "services": timed("services", self.services),
+            "provenance": timed("provenance", self.provenance),
         }
+        if not compact:
+            payload["audit"] = timed("audit", self.audit)
+            payload["onchain"] = timed("onchain", self.onchain)
+            payload["monitor"] = timed("monitor", self.monitor)
+            payload["newcoin"] = newcoin
+        else:
+            payload["_compact"] = True
+        timings["total"] = round((time.perf_counter() - started) * 1000, 1)
+        payload["performance"] = timings
+        return payload
 
     def provenance(self) -> dict[str, Any]:
         """Identity of the process that most recently started the runner."""
@@ -2404,11 +2539,15 @@ class DashboardData:
         （README §71），所以这里只读对方自己发布的报告 JSON，不 import 对方的代码；
         读不到就返回原因，而不是把看板一起弄挂。
         """
+        if self._newcoin_cache and (time.time() - self._newcoin_cache[0]) < 15.0:
+            return self._newcoin_cache[1]
         try:
             from . import newcoin_panel
-            return newcoin_panel.view()
+            payload = newcoin_panel.view()
         except Exception as exc:  # noqa: BLE001 - 一个面板不能拖垮整台看板
-            return {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+            payload = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+        self._newcoin_cache = (time.time(), payload)
+        return payload
 
 
 # ---------------------------------------------------------------------------
@@ -2477,15 +2616,38 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802 - http.server API
         assert self.data is not None
-        path = self.path.split("?")[0].rstrip("/") or "/"
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        query = parse_qs(parsed.query)
         try:
             if path in ("/", "/index.html"):
                 html = (WEB_DIR / "index.html").read_bytes()
                 self._send(200, html, "text/html; charset=utf-8")
             elif path == "/api/snapshot":
                 # 单飞 + 5s TTL：页面 15s 轮询、并发多客户端时，N 个请求只构建一次
-                payload = json.dumps(self.data.snapshot_cached(), ensure_ascii=False,
-                                     default=str)
+                compact = str((query.get("compact") or ["0"])[0]).lower() in {
+                    "1", "true", "yes"
+                }
+                payload = json.dumps(
+                    self.data.snapshot_cached(compact=compact, max_stale=120.0),
+                    ensure_ascii=False,
+                    default=str,
+                )
+                self._send(200, payload.encode("utf-8"), "application/json; charset=utf-8")
+            elif path == "/api/audit":
+                payload = json.dumps(
+                    self.data.audit(), ensure_ascii=False, default=str
+                )
+                self._send(200, payload.encode("utf-8"), "application/json; charset=utf-8")
+            elif path == "/api/onchain":
+                payload = json.dumps(
+                    self.data.onchain(), ensure_ascii=False, default=str
+                )
+                self._send(200, payload.encode("utf-8"), "application/json; charset=utf-8")
+            elif path == "/api/monitor":
+                payload = json.dumps(
+                    self.data.monitor(), ensure_ascii=False, default=str
+                )
                 self._send(200, payload.encode("utf-8"), "application/json; charset=utf-8")
             elif path == "/api/newcoin":
                 payload = json.dumps(self.data.newcoin(), ensure_ascii=False, default=str)
@@ -2538,6 +2700,15 @@ def serve(
         f" | 推送 {'已配置' if webhook else '未配置（TA_ALERT_WEBHOOK_URL 为空）'}"
     )
     print("  只读：不会写入任何状态，也不会下单。Ctrl-C 退出。")
+    def warm_snapshot() -> None:
+        try:
+            data.snapshot_cached(compact=True)
+        except Exception:  # noqa: BLE001 - HTTP can still build it on demand
+            pass
+
+    threading.Thread(
+        target=warm_snapshot, daemon=True, name="ta-dashboard-snapshot-warm"
+    ).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

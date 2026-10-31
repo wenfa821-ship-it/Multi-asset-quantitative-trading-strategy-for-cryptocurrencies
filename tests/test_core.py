@@ -1897,6 +1897,31 @@ class DashboardTests(unittest.TestCase):
         data.snapshot_cached(ttl=0.0)
         self.assertEqual(calls["n"], 2)
 
+    def test_dashboard_serves_stale_snapshot_while_refreshing_in_background(self) -> None:
+        import time as _time
+
+        from ta.dashboard import DashboardData
+
+        data = DashboardData(CONFIG_DIR)
+        calls = {"n": 0}
+
+        def fake_snapshot():
+            calls["n"] += 1
+            _time.sleep(0.03)
+            return {"generated_at": calls["n"]}
+
+        data.snapshot = fake_snapshot  # type: ignore[method-assign]
+        first = data.snapshot_cached(ttl=10.0)
+        _time.sleep(0.01)
+        stale = data.snapshot_cached(ttl=0.0, max_stale=10.0)
+        self.assertEqual(first["generated_at"], 1)
+        self.assertEqual(stale["generated_at"], 1)
+        deadline = _time.time() + 1.0
+        while calls["n"] < 2 and _time.time() < deadline:
+            _time.sleep(0.01)
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(data.snapshot_cached(ttl=10.0)["generated_at"], 2)
+
     def _stub_summary(self, data, **over: object) -> None:
         base = {
             "drawdown_pct": 0.0,
@@ -1907,7 +1932,7 @@ class DashboardTests(unittest.TestCase):
         }
         base.update(over)
         data.summary = lambda: dict(base)  # type: ignore[method-assign]
-        data.onchain = lambda: {"zero_change": {"unchanged_fraction": 0.0}}  # type: ignore[method-assign]
+        data.onchain = lambda **_: {"zero_change": {"unchanged_fraction": 0.0}}  # type: ignore[method-assign]
 
     def test_a_stalled_loop_is_flagged(self) -> None:
         """2026-10-10: the proxy's upstream died and NOTHING alerted.
@@ -1944,7 +1969,7 @@ class DashboardTests(unittest.TestCase):
         """把「快照文件多久没动」设成给定值（stub 掉 onchain 的实时读取）。"""
         import time as _time
 
-        data.onchain = lambda: {  # type: ignore[method-assign]
+        data.onchain = lambda **_: {  # type: ignore[method-assign]
             "zero_change": {"unchanged_fraction": 0.0},
             "store_mtime": int((_time.time() - minutes * 60) * 1000),
         }
@@ -1988,7 +2013,7 @@ class DashboardTests(unittest.TestCase):
             "unmanaged_notional": 0.0,
             "equity": 100_000.0,
         }
-        data.onchain = lambda: {"zero_change": {"unchanged_fraction": 0.0}}  # type: ignore[method-assign]
+        data.onchain = lambda **_: {"zero_change": {"unchanged_fraction": 0.0}}  # type: ignore[method-assign]
         breaches = data.alert_breaches()
         keys = {b["key"] for b in breaches}
         self.assertIn("max_drawdown_pct", keys)
@@ -2019,7 +2044,7 @@ class DashboardTests(unittest.TestCase):
             "unmanaged_notional": 0.0,
             "equity": 100_000.0,
         }
-        data.onchain = lambda: {"zero_change": {"unchanged_fraction": 0.99}}  # type: ignore[method-assign]
+        data.onchain = lambda **_: {"zero_change": {"unchanged_fraction": 0.99}}  # type: ignore[method-assign]
         kinds = {f["title"] for f in data.redflags()}
         self.assertIn("手续费占亏损比超阈值", kinds)
         self.assertIn("链上样本零变动占比过高", kinds)
@@ -2137,6 +2162,25 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(snapshot["strategies"], "strategies.toml must render")
         # the page must never claim a limit it cannot express in dollars
         self.assertIn("max_order_majors", snapshot["risk"]["in_usd"])
+        compact = data.snapshot(compact=True)
+        self.assertTrue(compact["_compact"])
+        self.assertNotIn("audit", compact)
+        self.assertNotIn("newcoin", compact)
+        self.assertNotIn("onchain", compact)
+        self.assertNotIn("monitor", compact)
+        self.assertIn("order_center", compact)
+        self.assertIn("asset_pnl", compact)
+        self.assertIn("performance", compact)
+
+    def test_dashboard_reuses_parsed_ledger_until_the_file_changes(self) -> None:
+        from unittest.mock import patch
+
+        data = self._data()
+        with patch("ta.dashboard.read_jsonl", return_value=[{"kind": "equity"}]) as reader:
+            first = data._ledger()
+            second = data._ledger()
+        self.assertIs(first, second)
+        reader.assert_called_once()
 
     def test_strategy_panel_shows_evidence_admission(self) -> None:
         data = self._data()
@@ -2186,9 +2230,14 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('id="more-toggle"', html)
         self.assertIn('id="order-asset-groups"', html)
         self.assertIn('id="order-positions"', html)
-        self.assertIn('id="order-contracts"', html)
-        self.assertIn('id="contract-position-mode"', html)
+        self.assertIn('id="order-position-mode"', html)
+        self.assertNotIn("data-order-view=\"contracts\"", html)
         self.assertIn('六类资产始终列出', html)
+        self.assertIn("/api/snapshot?compact=1", html)
+        self.assertIn("/api/audit", html)
+        self.assertIn("/api/onchain", html)
+        self.assertIn("/api/monitor", html)
+        self.assertIn("oc.contract_positions", html)
         self.assertIn('id="order-queued"', html)
         self.assertIn('id="order-closed"', html)
         self.assertIn('data-view="pnl"', html)
