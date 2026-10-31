@@ -58,7 +58,7 @@
 
 | 阶段 | 落点 | 规则 |
 |---|---|---|
-| 开发 | `main` + `feat/*` / `fix/*` 短分支 | 小步提交；合并前全量测试与一致性检查 |
+| 开发 | `main` + `feat/*` / `fix/*` 短分支 | 小步**本地**提交；远程按批次推送，合并前全量测试与一致性检查 |
 | 候选 | `vX.Y.Z-rc.N` tag（可选） | 从 `main` 的确定 commit 构建；不得改 tag |
 | 测试 | 独立 worktree/目录、独立 `config-test/`、data、端口 | 禁止与生产 runner 共用账户、账本或端口 |
 | 生产 | 正式 `vX.Y.Z` tag 的确定 commit | 部署后 `lifecycle.py verify` 必须通过 |
@@ -69,6 +69,16 @@
 生产 runner 同时对同一账户下单。
 
 ### 3.1 `main` Ruleset 与单人日常提交
+
+远程仓库是**批次检查点，不是自动保存**。日常编辑先形成可工作的本地提交，避免每个
+小改动都触发 CI、分支推送和部署噪声：
+
+- 正常情况每天最多推送一次，建议在 21:00（Asia/Shanghai）后的验证窗口执行；
+- 当天没有完成且通过检查的批次时，不推半成品，顺延到周五的每周检查点；
+- 累计达到 **300 changed lines** 或 **10 files**（`src/`、`scripts/`、`config/`、
+  `deploy/`、`.github/` 与发布元数据）时，可在完成验证后提前推送；
+- 安全泄漏、生产中断、数据完整性风险或用户明确要求时可立即推送；
+- 普通批次推送不自动创建版本 tag；只有版本门禁全部满足时才发布 tag。
 
 `main` 当前启用三项规则：禁止删除、禁止 force push、要求名为 `verify` 的状态检查。
 单人开发不强制 PR，但 GitHub 不会接受一个**从未运行过 `verify` 的新 commit** 直接
@@ -82,6 +92,9 @@ git push origin "HEAD:refs/heads/$branch"
 git push origin HEAD:refs/heads/main
 git push origin --delete "$branch"
 ```
+
+以上命令只在上述“日批 / 周批 / 代码量触发 / 紧急例外”之一成立时执行，不再对每次
+小步提交运行。
 
 这里的 `main` 推送仍是普通 fast-forward，不是管理员 bypass；临时分支只负责给同一个
 不可变 SHA 产生检查结果。若检查失败，保留短分支用于定位，不推 `main`。代码版本仍须

@@ -521,6 +521,13 @@
    "next": "维护：后续代码变更继续短分支 verify → main → 不可变 tag → 重启 → deploy-verify；旧 Demo key 轮换、Live key 白名单与 webhook 仍是实盘前 P0"
   },
   {
+   "id": "remote-push-cadence",
+   "item": "远程仓库推送节流：按日、周或代码量形成批次",
+   "state": "done",
+   "gate": "2026-10-31 用户要求避免每次小修立即上传远程。`AGENTS.md` 与 `docs/RELEASING.md` 现规定：默认每天最多一次普通 push；没有完整可测批次则顺延到周五；累计 300 changed lines 或 10 个代码/配置文件可提前推送；安全、生产中断、数据风险和明确指令例外。普通批次不自动创建版本 tag",
+   "next": "后续开发按批次执行远端验证；发布 tag 与部署仍在版本门禁满足时单独执行"
+  },
+  {
    "id": "carry-capacity-audit",
    "item": "carry 名额价值审计：区分重复拦截与独立、多日持续的加槽需求",
    "state": "done",
