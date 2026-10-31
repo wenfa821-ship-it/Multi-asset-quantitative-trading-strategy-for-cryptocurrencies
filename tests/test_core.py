@@ -2130,7 +2130,7 @@ class DashboardTests(unittest.TestCase):
         data = DashboardData(CONFIG_DIR)
         snapshot = data.snapshot()
         for key in ("summary", "equity", "trades", "timeline", "strategies", "risk",
-                    "risk_budget",
+                    "risk_budget", "order_center", "asset_pnl",
                     "audit", "artifacts", "refit", "onchain", "redflags"):
             self.assertIn(key, snapshot)
         self.assertEqual(snapshot["venue"] if "venue" in snapshot else "okx_demo", "okx_demo")
@@ -2186,6 +2186,10 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('id="order-positions"', html)
         self.assertIn('id="order-queued"', html)
         self.assertIn('id="order-closed"', html)
+        self.assertIn('data-view="pnl"', html)
+        self.assertIn('id="view-pnl"', html)
+        self.assertIn('id="asset-pnl-overview"', html)
+        self.assertIn('id="asset-pnl-table"', html)
 
     def test_order_center_normalises_positions_queue_and_closed_trades(self) -> None:
         import json as _json
@@ -2234,6 +2238,62 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(center["positions"][0]["notional"], 50.0)
         self.assertEqual(center["queued"][0]["qty"], 2.0)
         self.assertEqual(center["closed"][0]["symbol"], "BTC/USDT")
+
+    def test_asset_pnl_separates_spot_perp_and_paper_newcoin(self) -> None:
+        import json as _json
+        import time as _time
+
+        from ta.dashboard import DashboardData
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "project"
+            (work / "config").mkdir(parents=True)
+            (work / "data").mkdir(parents=True)
+            for toml in CONFIG_DIR.glob("*.toml"):
+                shutil.copy(toml, work / "config" / toml.name)
+            now = int(_time.time() * 1000)
+            rows = [
+                {"ts": now - 900, "kind": "fill", "symbol": "ADA/USDT", "side": "buy",
+                 "qty": 1.0, "price": 100.0, "fee": 0.0},
+                {"ts": now - 800, "kind": "fill", "symbol": "ADA/USDT", "side": "sell",
+                 "qty": 1.0, "price": 110.0, "fee": 0.0},
+                {"ts": now - 700, "kind": "order", "client_order_id": "s1",
+                 "symbol": "BNB/USDT:USDT", "side": "sell", "qty": 10.0},
+                {"ts": now - 700, "kind": "fill", "client_order_id": "s1",
+                 "symbol": "BNB/USDT:USDT", "side": "sell", "qty": 1.0,
+                 "price": 500.0, "fee": 0.0},
+                {"ts": now - 600, "kind": "order", "client_order_id": "s2",
+                 "symbol": "BNB/USDT:USDT", "side": "buy", "qty": 10.0},
+                {"ts": now - 600, "kind": "fill", "client_order_id": "s2",
+                 "symbol": "BNB/USDT:USDT", "side": "buy", "qty": 1.0,
+                 "price": 480.0, "fee": 0.0},
+                {"ts": now - 500, "kind": "fill", "symbol": "BTC/USDT", "side": "buy",
+                 "qty": 1.0, "price": 100.0, "fee": 0.0},
+                {"ts": now - 400, "kind": "fill", "symbol": "JUP/USDT", "side": "buy",
+                 "qty": 10.0, "price": 1.0, "fee": 0.0},
+                {"ts": now - 300, "kind": "order", "client_order_id": "s3",
+                 "symbol": "ETH/USDT:USDT", "side": "sell", "qty": 100.0},
+                {"ts": now - 300, "kind": "fill", "client_order_id": "s3",
+                 "symbol": "ETH/USDT:USDT", "side": "sell", "qty": 10.0,
+                 "price": 50.0, "fee": 0.0},
+                {"ts": now, "kind": "equity", "equity": 2000.0,
+                 "positions": {"BTC/USDT": 1.0, "JUP/USDT": 10.0, "ETH/USDT:USDT": -10.0},
+                 "marks": {"BTC/USDT": 110.0, "JUP/USDT": 1.2, "ETH/USDT": 45.0}},
+            ]
+            (work / "data" / "ledger.okx_demo.jsonl").write_text(
+                "\n".join(_json.dumps(row) for row in rows) + "\n", encoding="utf-8"
+            )
+            data = DashboardData(work / "config")
+            pnl = data.asset_pnl({"available": True, "journal": {"net_usd": -12.5}})
+
+        by_key = {row["key"]: row for row in pnl["rows"]}
+        self.assertEqual(by_key["spot"]["realized"], 10.0)
+        self.assertEqual(by_key["spot"]["unrealized"], 10.0)
+        self.assertEqual(by_key["perp_short"]["realized"], 200.0)
+        self.assertEqual(by_key["perp_short"]["unrealized"], 500.0)
+        self.assertEqual(by_key["newcoin"]["unrealized"], 2.0)
+        self.assertEqual(by_key["newcoin_paper"]["total"], -12.5)
+        self.assertEqual(pnl["account_total"], 722.0)
 
     def test_audit_changelog_is_append_only_and_valid(self) -> None:
         from ta.dashboard import read_jsonl

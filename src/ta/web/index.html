@@ -216,6 +216,17 @@
   .order-pane table{min-width:760px}
   .order-side-buy{color:var(--up)}.order-side-sell{color:var(--warn)}
   .order-reason{max-width:360px;white-space:normal;color:var(--dim)}
+  .pnl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:9px}
+  .pnl-card{padding:12px;border:1px solid var(--line);border-radius:10px;background:#0c151f;min-width:0}
+  .pnl-card span{display:block;color:var(--dim);font-size:10.5px}
+  .pnl-card strong{display:block;margin:4px 0 2px;font-size:19px;font-variant-numeric:tabular-nums}
+  .pnl-card small{display:block;color:var(--dim);font-size:10px;line-height:1.5}
+  .pnl-card.paper{border-color:#6b5216;background:#18170e}
+  .pnl-total{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap;
+    margin-bottom:12px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:#0d1824}
+  .pnl-total b{font-size:22px;font-variant-numeric:tabular-nums}
+  .pnl-total span{color:var(--dim);font-size:11px}
+  #asset-pnl-table{min-width:760px}
   @media(max-width:760px){
     .page-banner{align-items:flex-start;flex-direction:column;gap:8px}
     .page-banner .page-meta{text-align:left;white-space:normal}
@@ -223,6 +234,7 @@
     .strategy-item summary::after{display:none}
     .strategy-meta{grid-column:1/-1;text-align:left}
     .order-summary,.pulse-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .pnl-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   }
   footer{max-width:1480px;margin:0 auto;padding:4px 24px 40px;color:var(--dim);font-size:11px}
   @media(max-width:1180px){
@@ -252,6 +264,7 @@
     .step{grid-template-columns:16px minmax(0,1fr)}
     .step .detail{grid-column:2}
     .order-summary,.pulse-grid{grid-template-columns:1fr}
+    .pnl-grid{grid-template-columns:1fr}
   }
   @media(max-width:480px){
     .kpis-balanced,#nc-bars{grid-template-columns:1fr}
@@ -282,6 +295,7 @@
               <button data-view="overview">总览</button>
               <button data-view="strategy">策略与风控</button>
               <button data-view="orders">订单中心</button>
+              <button data-view="pnl">损益明细</button>
               <button data-view="research">链上研究</button>
               <button data-view="operations">运维与留痕</button>
             </div>
@@ -320,6 +334,10 @@
     <div class="page-meta">只读监控 · OKX Demo</div>
   </section>
   <section class="span12"><h2>关键指标</h2><div id="kpis" class="kpis kpis-balanced"></div></section>
+  <section class="span12"><h2>资产损益</h2>
+    <div id="asset-pnl-overview" class="pnl-grid"></div>
+    <div class="muted" style="margin-top:8px">已实现 + 当前浮动，不含资金费；新币研究纸面损益单列。</div>
+  </section>
   <section class="span12" id="decisions-section" hidden><h2>待你决定（两个项目）</h2>
     <div id="decisions"></div>
     <div class="muted" style="margin-top:6px">来源：本项目的 <code>docs/progress.json</code> 与兄弟项目发布的进度表 ——
@@ -356,6 +374,23 @@
   <section class="span4"><h2>系统脉搏</h2>
     <div id="overview-pulse" class="pulse-grid"></div>
     <div class="muted" style="margin-top:10px">队列与委托来自订单中心聚合；完整风险预算见「策略与风控」。</div>
+  </section>
+</div>
+
+<div id="view-pnl" class="viewgrid" hidden>
+  <section class="span12 page-banner">
+    <div><div class="eyebrow">PNL BREAKDOWN</div><h2>损益明细</h2>
+      <p>按资产类别拆开已实现与当前浮动损益；合约持仓按实际合约乘数换算，纸面新币研究与 Demo 账户分列。</p></div>
+    <div class="page-meta" id="asset-pnl-as-of">等待数据</div>
+  </section>
+  <section class="span12">
+    <div id="asset-pnl-summary"></div>
+    <div class="scroll" style="margin-top:12px"><table id="asset-pnl-table">
+      <thead><tr><th>资产类别</th><th class="num">已实现</th><th class="num">当前浮动</th>
+        <th class="num">合计</th><th class="num">持仓数</th><th>范围 / 说明</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <div class="muted" style="margin-top:8px">口径：成交已实现损益包含手续费；当前浮动按最新账本权益快照的标记价计算。资金费未分摊到各资产类别。</div>
   </section>
 </div>
 
@@ -606,7 +641,7 @@ const KIND = {bug:'缺陷', decision:'决策', research:'研究', ops:'运维', 
 const WORKSPACES = {
   portfolio: {
     default: 'overview',
-    views: {overview: '总览', strategy: '策略与风控', orders: '订单中心',
+    views: {overview: '总览', strategy: '策略与风控', orders: '订单中心', pnl: '损益明细',
       research: '链上研究', operations: '运维与留痕'}
   },
   newcoin: {
@@ -1430,6 +1465,42 @@ function renderOrderCenter(oc, rows) {
   renderOverviewPulse(oc);
 }
 
+function renderAssetPnl(pnl) {
+  const target = $('#asset-pnl-overview');
+  const table = $('#asset-pnl-table tbody');
+  if (!pnl || !pnl.available) {
+    target.innerHTML = `<div class="muted">${esc((pnl && pnl.reason) || '暂无资产损益数据')}</div>`;
+    $('#asset-pnl-summary').innerHTML = '';
+    table.innerHTML = '<tr><td colspan="6" class="dim">暂无数据</td></tr>';
+    $('#asset-pnl-as-of').textContent = '等待数据';
+    return;
+  }
+  const rows = pnl.rows || [];
+  target.innerHTML = rows.map(row => `<div class="pnl-card ${row.scope === 'paper' ? 'paper' : ''}">
+    <span>${esc(row.label)}${row.scope === 'paper' ? ' · 纸面' : ''}</span>
+    <strong class="${cls(row.total)}">${money(row.total)}</strong>
+    <small>已实现 ${money(row.realized)} · 浮动 ${money(row.unrealized)}</small>
+  </div>`).join('');
+  $('#asset-pnl-summary').innerHTML = `<div class="pnl-grid">
+    <div class="pnl-card"><span>账户已实现</span><strong class="${cls(pnl.account_realized)}">${money(pnl.account_realized)}</strong><small>成交配对，已扣手续费</small></div>
+    <div class="pnl-card"><span>账户当前浮动</span><strong class="${cls(pnl.account_unrealized)}">${money(pnl.account_unrealized)}</strong><small>最新账本标记价</small></div>
+    <div class="pnl-card"><span>账户交易损益</span><strong class="${cls(pnl.account_total)}">${money(pnl.account_total)}</strong><small>不含资金费</small></div>
+    <div class="pnl-card paper"><span>新币研究（纸面）</span><strong class="${cls(pnl.paper_total)}">${money(pnl.paper_total)}</strong><small>独立项目，不计入账户</small></div>
+  </div>`;
+  table.innerHTML = rows.map(row => `<tr class="${row.scope === 'paper' ? 'dim' : ''}">
+    <td><b>${esc(row.label)}</b>${row.scope === 'paper' ? ' <span class="chip">纸面</span>' : ''}</td>
+    <td class="num ${cls(row.realized)}">${money(row.realized)}</td>
+    <td class="num ${cls(row.unrealized)}">${money(row.unrealized)}</td>
+    <td class="num ${cls(row.total)}"><b>${money(row.total)}</b></td>
+    <td class="num">${row.positions}</td>
+    <td class="dim">${esc(row.note || (row.scope === 'paper' ? '不计入账户' : 'Demo 账户'))}</td>
+  </tr>`).join('');
+  $('#asset-pnl-as-of').textContent = `账本快照 ${ts(pnl.as_of)} · ${pnl.scope}`;
+  if ((pnl.unknown_cost_symbols || []).length) {
+    $('#asset-pnl-summary').innerHTML += `<div class="muted" style="margin-top:8px">缺少成本基准，浮动损益未计入：${esc(pnl.unknown_cost_symbols.join('、'))}</div>`;
+  }
+}
+
 function renderTimeline(rows) {
   $('#timeline').innerHTML = (rows || []).map(r => `<div class="tl ${esc(r.level)}">
     <span class="t">${ts(r.ts)}</span><span class="ty">${esc(r.type)}</span>
@@ -1736,6 +1807,7 @@ async function refresh() {
       by_strategy: d.trades.by_strategy || []
     };
     renderOrderCenter(orderCenter, d.timeline);
+    renderAssetPnl(d.asset_pnl);
     renderOnchain(d.onchain);
     renderOptions(d.options);
     renderCarry(d.carry);

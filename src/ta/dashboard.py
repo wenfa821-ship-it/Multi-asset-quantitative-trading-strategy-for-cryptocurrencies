@@ -39,6 +39,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from .config import Config
+from .risk.engine import leg_of
 from .risk_budget import build_risk_budget
 from .strategy_policy import strategy_admission
 
@@ -873,6 +874,196 @@ class DashboardData:
             "pending_orders": pending_orders,
             "closed": closed.get("closed", []),
             "by_strategy": closed.get("by_strategy", []),
+        }
+
+    def asset_pnl(self, newcoin: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Realized and open PnL grouped by the strategy's asset sleeves.
+
+        The legacy closed-trade table only pairs long spot positions. This view
+        additionally recognizes perpetual shorts, converts contract quantities
+        to base units when the ledger contains the matching order/fill pair, and
+        keeps the new-listing project's paper ledger separate from the Demo
+        account.
+        """
+        rows = self._ledger()
+        fills = [row for row in rows if row.get("kind") == "fill"]
+        equity = [row for row in rows if row.get("kind") == "equity"]
+        if not equity:
+            return {"available": False, "reason": "账本没有权益快照", "rows": []}
+
+        orders = {
+            str(row["client_order_id"]): row
+            for row in rows
+            if row.get("kind") == "order" and row.get("client_order_id")
+        }
+        fill_by_order: dict[str, float] = {}
+        for fill in fills:
+            client_id = fill.get("client_order_id")
+            if client_id:
+                fill_by_order[str(client_id)] = (
+                    fill_by_order.get(str(client_id), 0.0) + float(fill.get("qty") or 0.0)
+                )
+        contract_sizes: dict[str, list[float]] = {}
+        for client_id, order in orders.items():
+            symbol = str(order.get("symbol") or "")
+            filled = fill_by_order.get(client_id, 0.0)
+            if ":" not in symbol or filled <= 0:
+                continue
+            ratio = float(order.get("qty") or 0.0) / filled
+            if 1e-8 <= ratio <= 1e8:
+                contract_sizes.setdefault(symbol, []).append(ratio)
+        contract_size = {
+            symbol: float(st.median(values)) for symbol, values in contract_sizes.items()
+        }
+
+        new_symbols = {
+            symbol for symbol, tier in self.config.symbol_tiers.items() if tier == "new"
+        }
+        members = {
+            name: set(leg.symbols) for name, leg in self.config.risk.legs.items() if leg.symbols
+        }
+        prefixes = {
+            name: leg.symbol_prefix
+            for name, leg in self.config.risk.legs.items()
+            if leg.symbol_prefix
+        }
+        labels = {
+            "spot": "现货",
+            "perp_long": "合约多单",
+            "perp_short": "合约空单",
+            "tradfi": "TradFi",
+            "options": "期权",
+            "newcoin": "新币 / 链上",
+            "newcoin_paper": "新币研究（纸面）",
+        }
+
+        def symbol_bucket(symbol: str, signed_qty: float | None = None) -> str:
+            upper = symbol.upper()
+            if ":" in symbol:
+                return "perp_long" if (signed_qty or 0.0) > 0 else "perp_short"
+            if upper.endswith(("-C", "-P")):
+                return "options"
+            if symbol in new_symbols:
+                return "newcoin"
+            if leg_of(symbol, members, prefixes) == "tradfi":
+                return "tradfi"
+            return "spot"
+
+        def fee_usd(fill: dict[str, Any]) -> float:
+            fee = float(fill.get("fee") or 0.0)
+            if fee == 0:
+                return 0.0
+            fee_ccy = str(fill.get("fee_ccy") or "")
+            symbol = str(fill.get("symbol") or "")
+            base = symbol.split("/", 1)[0].split(":", 1)[0]
+            price = float(fill.get("price") or 0.0)
+            if fee_ccy and fee_ccy == base and price > 0:
+                return fee * price
+            return fee
+
+        states: dict[str, dict[str, float]] = {}
+        realized = {key: 0.0 for key in labels}
+        for fill in sorted(fills, key=lambda row: int(row.get("ts") or 0)):
+            symbol = str(fill.get("symbol") or "")
+            qty = float(fill.get("qty") or 0.0)
+            price = float(fill.get("price") or 0.0)
+            if not symbol or qty <= 0 or price <= 0:
+                continue
+            unit = contract_size.get(symbol, 1.0) if ":" in symbol else 1.0
+            signed_qty = qty * unit * (1.0 if fill.get("side") == "buy" else -1.0)
+            fee = fee_usd(fill)
+            state = states.setdefault(symbol, {"qty": 0.0, "avg": 0.0, "fees": 0.0})
+            old_qty = float(state["qty"])
+            if abs(old_qty) < 1e-12:
+                state.update({"qty": signed_qty, "avg": price, "fees": fee})
+                continue
+            if old_qty * signed_qty > 0:
+                new_qty = old_qty + signed_qty
+                state["avg"] = (
+                    abs(old_qty) * float(state["avg"]) + abs(signed_qty) * price
+                ) / abs(new_qty)
+                state["qty"] = new_qty
+                state["fees"] = float(state["fees"]) + fee
+                continue
+
+            close_qty = min(abs(old_qty), abs(signed_qty))
+            bucket = symbol_bucket(symbol, old_qty)
+            gross = (
+                (price - float(state["avg"])) * close_qty
+                if old_qty > 0
+                else (float(state["avg"]) - price) * close_qty
+            )
+            opening_fee = float(state["fees"]) * close_qty / abs(old_qty)
+            realized[bucket] += gross - opening_fee - fee * close_qty / abs(signed_qty)
+            state["fees"] = max(0.0, float(state["fees"]) - opening_fee)
+            state["qty"] = old_qty + signed_qty
+            if abs(float(state["qty"])) < 1e-12:
+                state.update({"qty": 0.0, "avg": 0.0, "fees": 0.0})
+            elif float(state["qty"]) * old_qty < 0:
+                state.update({"qty": float(state["qty"]), "avg": price, "fees": 0.0})
+
+        snapshot = equity[-1]
+        live_positions = snapshot.get("positions") or {}
+        marks = snapshot.get("marks") or {}
+        unrealized = {key: 0.0 for key in labels}
+        position_counts = {key: 0 for key in labels}
+        unknown_cost: list[str] = []
+        for symbol, raw_qty in live_positions.items():
+            symbol = str(symbol)
+            qty = float(raw_qty or 0.0)
+            if abs(qty) < 1e-12:
+                continue
+            unit = contract_size.get(symbol, 1.0) if ":" in symbol else 1.0
+            qty_base = qty * unit
+            state = states.get(symbol)
+            bucket = symbol_bucket(symbol, qty_base)
+            position_counts[bucket] += 1
+            base_symbol = symbol.split(":", 1)[0]
+            mark = float(marks.get(symbol) or marks.get(base_symbol) or 0.0)
+            if not state or abs(float(state["qty"])) < 1e-12 or mark <= 0:
+                unknown_cost.append(symbol)
+                continue
+            avg = float(state["avg"])
+            pnl = (
+                (mark - avg) * qty_base if qty_base > 0 else (avg - mark) * abs(qty_base)
+            )
+            unrealized[bucket] += pnl - float(state["fees"])
+
+        paper = newcoin or {}
+        journal = paper.get("journal") or {}
+        if paper.get("available") and journal.get("net_usd") is not None:
+            realized["newcoin_paper"] = float(journal.get("net_usd") or 0.0)
+
+        out_rows = []
+        for key in ("spot", "perp_long", "perp_short", "tradfi", "options", "newcoin", "newcoin_paper"):
+            is_paper = key == "newcoin_paper"
+            real = realized[key]
+            unreal = unrealized[key]
+            out_rows.append({
+                "key": key,
+                "label": labels[key],
+                "realized": round(real, 2),
+                "unrealized": round(unreal, 2),
+                "total": round(real + unreal, 2),
+                "positions": position_counts[key],
+                "scope": "paper" if is_paper else "account",
+                "note": (
+                    "新币主观策略独立纸面账，不计入 OHK Demo 账户合计"
+                    if is_paper else ""
+                ),
+            })
+        account_rows = [row for row in out_rows if row["scope"] == "account"]
+        return {
+            "available": True,
+            "as_of": int(snapshot.get("ts") or 0),
+            "rows": out_rows,
+            "account_realized": round(sum(row["realized"] for row in account_rows), 2),
+            "account_unrealized": round(sum(row["unrealized"] for row in account_rows), 2),
+            "account_total": round(sum(row["total"] for row in account_rows), 2),
+            "paper_total": round(realized["newcoin_paper"], 2),
+            "unknown_cost_symbols": sorted(unknown_cost),
+            "scope": "已实现 + 当前浮动；不含资金费，新币研究纸面账单列",
+            "contract_sizes": {key: round(value, 8) for key, value in contract_size.items()},
         }
 
     def timeline(self) -> list[dict[str, Any]]:
@@ -1898,12 +2089,14 @@ class DashboardData:
             return payload
 
     def snapshot(self) -> dict[str, Any]:
+        newcoin = self.newcoin()
         return {
             "generated_at": int(__import__("time").time() * 1000),
             "summary": self.summary(),
             "equity": self.equity_series(),
             "trades": self.trades(),
             "order_center": self.order_center(),
+            "asset_pnl": self.asset_pnl(newcoin),
             "timeline": self.timeline(),
             "strategies": self.strategies(),
             "risk": self.risk_limits(),
@@ -1920,7 +2113,7 @@ class DashboardData:
             "readiness": self.readiness(),
             "services": self.services(),
             "provenance": self.provenance(),
-            "newcoin": self.newcoin(),
+            "newcoin": newcoin,
         }
 
     def provenance(self) -> dict[str, Any]:
