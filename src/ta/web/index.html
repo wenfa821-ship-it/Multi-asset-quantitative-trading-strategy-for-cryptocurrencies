@@ -226,7 +226,7 @@
     margin-bottom:12px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:#0d1824}
   .pnl-total b{font-size:22px;font-variant-numeric:tabular-nums}
   .pnl-total span{color:var(--dim);font-size:11px}
-  #asset-pnl-table{min-width:760px}
+  #asset-pnl-table{min-width:860px}
   @media(max-width:760px){
     .page-banner{align-items:flex-start;flex-direction:column;gap:8px}
     .page-banner .page-meta{text-align:left;white-space:normal}
@@ -336,7 +336,7 @@
   <section class="span12"><h2>关键指标</h2><div id="kpis" class="kpis kpis-balanced"></div></section>
   <section class="span12"><h2>资产损益</h2>
     <div id="asset-pnl-overview" class="pnl-grid"></div>
-    <div class="muted" style="margin-top:8px">已实现 + 当前浮动，不含资金费；新币研究纸面损益单列。</div>
+    <div class="muted" style="margin-top:8px">综合损益 = 已实现 + 当前浮动 + 资金费；新币研究纸面损益单列。</div>
   </section>
   <section class="span12" id="decisions-section" hidden><h2>待你决定（两个项目）</h2>
     <div id="decisions"></div>
@@ -387,10 +387,10 @@
     <div id="asset-pnl-summary"></div>
     <div class="scroll" style="margin-top:12px"><table id="asset-pnl-table">
       <thead><tr><th>资产类别</th><th class="num">已实现</th><th class="num">当前浮动</th>
-        <th class="num">合计</th><th class="num">持仓数</th><th>范围 / 说明</th></tr></thead>
+        <th class="num">资金费</th><th class="num">综合损益</th><th class="num">持仓数</th><th>范围 / 说明</th></tr></thead>
       <tbody></tbody>
     </table></div>
-    <div class="muted" style="margin-top:8px">口径：成交已实现损益包含手续费；当前浮动按最新账本权益快照的标记价计算。资金费未分摊到各资产类别。</div>
+    <div class="muted" style="margin-top:8px">口径：成交已实现损益包含手续费；当前浮动按最新账本权益快照的标记价计算；资金费按入账时对应合约多空方向归类。</div>
   </section>
 </div>
 
@@ -1476,21 +1476,29 @@ function renderAssetPnl(pnl) {
     return;
   }
   const rows = pnl.rows || [];
-  target.innerHTML = rows.map(row => `<div class="pnl-card ${row.scope === 'paper' ? 'paper' : ''}">
-    <span>${esc(row.label)}${row.scope === 'paper' ? ' · 纸面' : ''}</span>
-    <strong class="${cls(row.total)}">${money(row.total)}</strong>
-    <small>已实现 ${money(row.realized)} · 浮动 ${money(row.unrealized)}</small>
-  </div>`).join('');
+  target.innerHTML = `<div class="pnl-total" style="grid-column:1/-1">
+      <div><span>账户权益累计变动</span><br><b class="${cls(pnl.equity_delta)}">${money(pnl.equity_delta)}</b></div>
+      <div><span>交易 + 资金费</span><br><b class="${cls(pnl.account_total)}">${money(pnl.account_total)}</b></div>
+      <div><span>其他净变动</span><br><b class="${cls(pnl.other_net)}">${money(pnl.other_net)}</b></div>
+    </div>` + rows.map(row => `<div class="pnl-card ${row.scope === 'paper' ? 'paper' : ''}">
+      <span>${esc(row.label)}${row.scope === 'paper' ? ' · 纸面' : ''}</span>
+      <strong class="${cls(row.total)}">${money(row.total)}</strong>
+      <small>已实现 ${money(row.realized)} · 浮动 ${money(row.unrealized)} · 资金费 ${money(row.funding)}</small>
+    </div>`).join('');
   $('#asset-pnl-summary').innerHTML = `<div class="pnl-grid">
     <div class="pnl-card"><span>账户已实现</span><strong class="${cls(pnl.account_realized)}">${money(pnl.account_realized)}</strong><small>成交配对，已扣手续费</small></div>
     <div class="pnl-card"><span>账户当前浮动</span><strong class="${cls(pnl.account_unrealized)}">${money(pnl.account_unrealized)}</strong><small>最新账本标记价</small></div>
-    <div class="pnl-card"><span>账户交易损益</span><strong class="${cls(pnl.account_total)}">${money(pnl.account_total)}</strong><small>不含资金费</small></div>
+    <div class="pnl-card"><span>资金费</span><strong class="${cls(pnl.account_funding)}">${money(pnl.account_funding)}</strong><small>按合约多空方向归属</small></div>
+    <div class="pnl-card"><span>交易 + 资金费</span><strong class="${cls(pnl.account_total)}">${money(pnl.account_total)}</strong><small>资产类别合计</small></div>
+    <div class="pnl-card"><span>权益累计变动</span><strong class="${cls(pnl.equity_delta)}">${money(pnl.equity_delta)}</strong><small>账本首末权益差</small></div>
+    <div class="pnl-card"><span>其他净变动</span><strong class="${cls(pnl.other_net)}">${money(pnl.other_net)}</strong><small>用于与权益变动对账</small></div>
     <div class="pnl-card paper"><span>新币研究（纸面）</span><strong class="${cls(pnl.paper_total)}">${money(pnl.paper_total)}</strong><small>独立项目，不计入账户</small></div>
   </div>`;
   table.innerHTML = rows.map(row => `<tr class="${row.scope === 'paper' ? 'dim' : ''}">
     <td><b>${esc(row.label)}</b>${row.scope === 'paper' ? ' <span class="chip">纸面</span>' : ''}</td>
     <td class="num ${cls(row.realized)}">${money(row.realized)}</td>
     <td class="num ${cls(row.unrealized)}">${money(row.unrealized)}</td>
+    <td class="num ${cls(row.funding)}">${money(row.funding)}</td>
     <td class="num ${cls(row.total)}"><b>${money(row.total)}</b></td>
     <td class="num">${row.positions}</td>
     <td class="dim">${esc(row.note || (row.scope === 'paper' ? '不计入账户' : 'Demo 账户'))}</td>

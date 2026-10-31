@@ -2279,6 +2279,8 @@ class DashboardTests(unittest.TestCase):
                 {"ts": now, "kind": "equity", "equity": 2000.0,
                  "positions": {"BTC/USDT": 1.0, "JUP/USDT": 10.0, "ETH/USDT:USDT": -10.0},
                  "marks": {"BTC/USDT": 110.0, "JUP/USDT": 1.2, "ETH/USDT": 45.0}},
+                {"ts": now, "kind": "funding", "symbol": "ETH/USDT:USDT",
+                 "amount": 50.0, "ccy": "USDT"},
             ]
             (work / "data" / "ledger.okx_demo.jsonl").write_text(
                 "\n".join(_json.dumps(row) for row in rows) + "\n", encoding="utf-8"
@@ -2291,9 +2293,12 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(by_key["spot"]["unrealized"], 10.0)
         self.assertEqual(by_key["perp_short"]["realized"], 200.0)
         self.assertEqual(by_key["perp_short"]["unrealized"], 500.0)
+        self.assertEqual(by_key["perp_short"]["funding"], 50.0)
+        self.assertEqual(by_key["perp_short"]["total"], 750.0)
         self.assertEqual(by_key["newcoin"]["unrealized"], 2.0)
         self.assertEqual(by_key["newcoin_paper"]["total"], -12.5)
-        self.assertEqual(pnl["account_total"], 722.0)
+        self.assertEqual(pnl["account_funding"], 50.0)
+        self.assertEqual(pnl["account_total"], 772.0)
 
     def test_audit_changelog_is_append_only_and_valid(self) -> None:
         from ta.dashboard import read_jsonl

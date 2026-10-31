@@ -31,6 +31,7 @@ import statistics as st
 import threading
 import time
 import tomllib
+from bisect import bisect_right
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1029,6 +1030,25 @@ class DashboardData:
             )
             unrealized[bucket] += pnl - float(state["fees"])
 
+        funding = {key: 0.0 for key in labels}
+        funding_times = [int(row.get("ts") or 0) for row in equity]
+        for event in rows:
+            if event.get("kind") != "funding":
+                continue
+            symbol = str(event.get("symbol") or "")
+            amount = float(event.get("amount") or 0.0)
+            if not symbol or amount == 0:
+                continue
+            event_ts = int(event.get("bill_ts") or event.get("ts") or 0)
+            index = bisect_right(funding_times, event_ts) - 1
+            position_qty = 0.0
+            if index >= 0:
+                position_qty = float(
+                    (equity[index].get("positions") or {}).get(symbol) or 0.0
+                )
+            bucket = symbol_bucket(symbol, position_qty)
+            funding[bucket] += amount
+
         paper = newcoin or {}
         journal = paper.get("journal") or {}
         if paper.get("available") and journal.get("net_usd") is not None:
@@ -1039,12 +1059,14 @@ class DashboardData:
             is_paper = key == "newcoin_paper"
             real = realized[key]
             unreal = unrealized[key]
+            funding_value = funding[key]
             out_rows.append({
                 "key": key,
                 "label": labels[key],
                 "realized": round(real, 2),
                 "unrealized": round(unreal, 2),
-                "total": round(real + unreal, 2),
+                "funding": round(funding_value, 2),
+                "total": round(real + unreal + funding_value, 2),
                 "positions": position_counts[key],
                 "scope": "paper" if is_paper else "account",
                 "note": (
@@ -1053,16 +1075,30 @@ class DashboardData:
                 ),
             })
         account_rows = [row for row in out_rows if row["scope"] == "account"]
+        account_trade_total = round(
+            sum(row["realized"] + row["unrealized"] for row in account_rows), 2
+        )
+        account_funding = round(sum(row["funding"] for row in account_rows), 2)
+        account_component_total = round(account_trade_total + account_funding, 2)
+        equity_delta = (
+            float(snapshot.get("equity") or 0.0)
+            - float(equity[0].get("equity") or 0.0)
+        )
         return {
             "available": True,
             "as_of": int(snapshot.get("ts") or 0),
             "rows": out_rows,
             "account_realized": round(sum(row["realized"] for row in account_rows), 2),
             "account_unrealized": round(sum(row["unrealized"] for row in account_rows), 2),
-            "account_total": round(sum(row["total"] for row in account_rows), 2),
+            "account_funding": account_funding,
+            "account_trade_total": account_trade_total,
+            "account_component_total": account_component_total,
+            "account_total": account_component_total,
             "paper_total": round(realized["newcoin_paper"], 2),
+            "equity_delta": round(equity_delta, 2),
+            "other_net": round(equity_delta - account_component_total, 2),
             "unknown_cost_symbols": sorted(unknown_cost),
-            "scope": "已实现 + 当前浮动；不含资金费，新币研究纸面账单列",
+            "scope": "交易损益（已实现 + 浮动）+ 资金费；新币研究纸面账单列",
             "contract_sizes": {key: round(value, 8) for key, value in contract_size.items()},
         }
 
