@@ -296,12 +296,13 @@
               <button data-view="strategy">策略与风控</button>
               <button data-view="orders">订单中心</button>
               <button data-view="pnl">损益明细</button>
-              <button data-view="research">链上研究</button>
+              <button data-view="market">市场研究</button>
               <button data-view="operations">运维与留痕</button>
             </div>
             <div class="workspace-pages" data-workspace-pages="newcoin" hidden>
               <button data-view="newcoin-overview">进度总览</button>
               <button data-view="newcoin-candidates">候选与决策</button>
+              <button data-view="newcoin-onchain">链上研究</button>
               <button data-view="newcoin-evidence">证据与漏斗</button>
               <button data-view="newcoin-scoring">前向评分与台账</button>
               <button data-view="newcoin-operations">采集与留痕</button>
@@ -458,13 +459,12 @@
   </section>
 </div>
 
-<div id="view-research" class="viewgrid" hidden>
+<div id="view-market" class="viewgrid" hidden>
   <section class="span12 page-banner">
-    <div><div class="eyebrow">RESEARCH DESK</div><h2>链上研究</h2>
-      <p>候选池、资金费率、期权与环境监测集中展示；新币主观量化策略从「更多」进入，避免与 CEX 主表混读。</p></div>
+    <div><div class="eyebrow">MARKET RESEARCH</div><h2>市场研究</h2>
+      <p>多资产策略只保留资金费率、期权与环境监测；链上候选与扫描已迁入新币量化策略。</p></div>
     <div class="page-meta">研究结论与执行风险分开</div>
   </section>
-  <section class="span12"><h2>链上候选概览</h2><div id="onchain"></div></section>
   <section class="span6"><h2>资金费率中性（CARRY）</h2><div id="carry"></div></section>
   <section class="span6"><h2>期权腿</h2><div id="options"></div></section>
   <section class="span12"><h2>环境监测（六维）</h2><div id="monitor"></div></section>
@@ -525,6 +525,15 @@
       否则样本是幸存者偏差。判断由人来做：做 → <code>new_thesis.py</code>，
       不做 → <code>record_skip.py</code>（理由同样必须可复核）。</div>
   </section>
+</div>
+
+<div id="view-newcoin-onchain" class="viewgrid" hidden>
+  <section class="span12 page-banner">
+    <div><div class="eyebrow">NEW LISTING · ONCHAIN SCAN</div><h2>链上研究</h2>
+      <p>DEX 候选池、流动性、成交活跃度与扫描新鲜度归入新币量化策略，不再占用多资产主策略页面。</p></div>
+    <div class="page-meta">只读发现层 · 300 秒一轮</div>
+  </section>
+  <section class="span12"><h2>链上候选概览</h2><div id="onchain"></div></section>
 </div>
 
 <div id="view-newcoin-evidence" class="viewgrid" hidden>
@@ -642,17 +651,17 @@ const WORKSPACES = {
   portfolio: {
     default: 'overview',
     views: {overview: '总览', strategy: '策略与风控', orders: '订单中心', pnl: '损益明细',
-      research: '链上研究', operations: '运维与留痕'}
+      market: '市场研究', operations: '运维与留痕'}
   },
   newcoin: {
     default: 'newcoin-overview',
     views: {'newcoin-overview': '进度总览', 'newcoin-candidates': '候选与决策',
-      'newcoin-evidence': '证据与漏斗', 'newcoin-scoring': '前向评分与台账',
+      'newcoin-onchain': '链上研究', 'newcoin-evidence': '证据与漏斗', 'newcoin-scoring': '前向评分与台账',
       'newcoin-operations': '采集与留痕'}
   }
 };
 const VIEWS = Object.values(WORKSPACES).flatMap(workspace => Object.keys(workspace.views));
-const VIEW_ALIASES = {portfolio: 'overview', newcoin: 'newcoin-overview'};
+const VIEW_ALIASES = {portfolio: 'overview', newcoin: 'newcoin-overview', research: 'market'};
 let VIEW = 'overview';
 let WORKSPACE = 'portfolio';
 function closeMoreMenu() {
