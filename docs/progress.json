@@ -607,9 +607,9 @@
   {
    "id": "newcoin-lifecycle-paper-risk",
    "item": "新币策略全生命周期 · L5 纸面组合与风险预算",
-   "state": "waiting_decision",
-   "gate": "纸面持仓、敞口、条数、预算、对账和盯市已接流水线；新增 14 条记录后当前 14 条 / $3,999.94 / 40.0% 敞口，闸门拒绝再加；23 条结案实现 -$2,300。",
-   "next": "待决定：①研究记录全部作为假设持仓并保留超限读数；②增加 portfolio_admitted 标记，只把显式通过组合闸门的记录算纸面持仓。裁决前停止新增纸面开仓"
+   "state": "done",
+   "gate": "纸面持仓、敞口、条数、预算、对账和盯市已接流水线；已采用 portfolio_admitted 分流：显式准入持仓 0 条 / 0% 敞口，14 条机械代筛保留为研究样本且不占预算，23 条结案实现 -$2,300。",
+   "next": "维护：旧记录与机械代筛缺省 portfolio_admitted=false；手工 new_thesis 默认准入，--research-only 可只写研究样本；后续新增准入路径必须同时跑组合闸门"
   },
   {
    "id": "newcoin-lifecycle-execution-dryrun",

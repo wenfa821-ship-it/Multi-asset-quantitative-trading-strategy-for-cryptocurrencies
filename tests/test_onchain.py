@@ -9,6 +9,7 @@ import hashlib
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -470,6 +471,18 @@ class ExecutorTests(Helpers):
 
 
 class HttpClientTests(unittest.TestCase):
+    def test_hard_deadline_interrupts_a_stuck_fetcher(self) -> None:
+        def stuck(method, url, headers, body, timeout):
+            time.sleep(1.0)
+            return {"too": "late"}
+
+        client = HttpClient(timeout=0.05, retries=0, fetcher=stuck)
+        started = time.monotonic()
+        with self.assertRaises(HttpError) as ctx:
+            client.get_json("https://example.com/stuck")
+        self.assertIn("hard deadline exceeded", str(ctx.exception))
+        self.assertLess(time.monotonic() - started, 0.5)
+
     def test_retry_until_success(self) -> None:
         calls: list[int] = []
 
@@ -867,6 +880,60 @@ class TrendingDiscoveryTests(unittest.TestCase):
         rows = discover(config, _Client(), limit=10, min_liquidity_usd=10_000, trending_pages=1)
         self.assertEqual([c.mint for c in rows], ["TRENDMINT"])
         self.assertAlmostEqual(rows[0].recent_turnover, 4.0, places=6)
+
+    def test_discovery_stops_enrichment_after_three_consecutive_failures(self) -> None:
+        from ta.onchain.discovery import discover
+
+        class _DeadEnrichment:
+            def __init__(self):
+                self.token_calls = 0
+
+            def get_json(self, url):  # noqa: ANN001
+                if "token-profiles" in url:
+                    return [
+                        {"chainId": "solana", "tokenAddress": f"MINT{i}"}
+                        for i in range(8)
+                    ]
+                if "token-boosts" in url:
+                    return []
+                if "trending_pools" in url:
+                    return {"data": []}
+                self.token_calls += 1
+                raise HttpError("dead enrichment host")
+
+        client = _DeadEnrichment()
+        rows = discover(
+            Config.load(CONFIG_DIR).onchain,
+            client,
+            limit=40,
+            min_liquidity_usd=10_000,
+            trending_pages=1,
+        )
+        self.assertEqual(client.token_calls, 3)
+        self.assertEqual(rows, [])
+
+    def test_watchlist_write_is_atomic_and_preserves_the_old_file_on_failure(self) -> None:
+        from ta.onchain.discovery import Candidate, save_watchlist
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "watchlist.json"
+            target.write_text('{"old": true}', encoding="utf-8")
+
+            def broken_rows():
+                yield Candidate(mint="GOOD", symbol="GOOD", price_usd=1.0, liquidity_usd=20_000)
+                raise RuntimeError("feed failed mid-write")
+
+            with self.assertRaises(RuntimeError):
+                save_watchlist(target, broken_rows())
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"old": true}')
+
+            save_watchlist(
+                target,
+                [Candidate(mint="GOOD", symbol="GOOD", price_usd=1.0, liquidity_usd=20_000)],
+            )
+            payload = json.loads(target.read_text(encoding="utf-8"))
+            self.assertEqual(payload["candidates"][0]["mint"], "GOOD")
+            self.assertEqual(list(Path(tmp).glob(".watchlist.json.*.tmp")), [])
 
 
 if __name__ == "__main__":

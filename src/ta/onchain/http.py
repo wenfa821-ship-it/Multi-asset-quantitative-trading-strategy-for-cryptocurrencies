@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import signal
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,6 +22,38 @@ JsonFetcher = Callable[[str, str, dict[str, str], dict[str, Any] | None, float],
 
 class HttpError(RuntimeError):
     pass
+
+
+@contextmanager
+def hard_deadline(seconds: float):
+    """Wall-clock deadline for calls that can block inside the socket layer.
+
+    `urlopen(timeout=...)` does not reliably bound a TLS handshake on every
+    platform; the 2026-11-01 patrol saw a discovery child sit in
+    `SSLSocket.do_handshake()` for minutes despite an 8s socket timeout. SIGALRM
+    interrupts that main-thread syscall. Worker threads keep the socket timeout
+    fallback because Python signals are main-thread only.
+    """
+    if (
+        seconds <= 0
+        or threading.current_thread() is not threading.main_thread()
+        or not hasattr(signal, "setitimer")
+    ):
+        yield
+        return
+
+    previous = signal.getsignal(signal.SIGALRM)
+
+    def expired(_signum: int, _frame: Any) -> None:
+        raise TimeoutError(f"hard deadline exceeded after {seconds:.2f}s")
+
+    signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def urllib_fetcher(
@@ -144,7 +179,8 @@ class HttpClient:
         last_error: Exception | None = None
         for attempt in range(self.retries + 1):
             try:
-                payload = self.fetcher(method, url, merged, body, self.timeout)
+                with hard_deadline(self.timeout + 0.25):
+                    payload = self.fetcher(method, url, merged, body, self.timeout)
                 self.misses += 1
                 self.source_counts["network"] += 1
                 self._write_cache(key, payload)
