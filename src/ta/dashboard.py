@@ -2546,6 +2546,23 @@ class DashboardData:
             payload = newcoin_panel.view()
         except Exception as exc:  # noqa: BLE001 - 一个面板不能拖垮整台看板
             payload = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+        try:
+            progress = json.loads(
+                (self.root / "docs" / "progress.json").read_text(encoding="utf-8")
+            )
+            lifecycle = [
+                row for row in (progress.get("rows") or [])
+                if str(row.get("id") or "").startswith("newcoin-lifecycle-")
+            ]
+            counts: dict[str, int] = {}
+            for row in lifecycle:
+                state = str(row.get("state") or "not_started")
+                counts[state] = counts.get(state, 0) + 1
+            payload["lifecycle"] = lifecycle
+            payload["lifecycle_counts"] = counts
+        except (OSError, ValueError, TypeError):
+            payload["lifecycle"] = []
+            payload["lifecycle_counts"] = {}
         self._newcoin_cache = (time.time(), payload)
         return payload
 

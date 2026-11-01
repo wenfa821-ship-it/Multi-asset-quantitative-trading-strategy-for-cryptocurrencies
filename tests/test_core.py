@@ -2222,6 +2222,9 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('data-workspace="portfolio"', html)
         self.assertIn('data-workspace="newcoin"', html)
         self.assertIn('id="view-newcoin-overview"', html)
+        self.assertIn('id="nc-lifecycle"', html)
+        self.assertIn("portfolio_admitted", html)
+        self.assertIn("research_open_count", html)
         self.assertIn('id="view-newcoin-candidates"', html)
         self.assertIn('id="view-newcoin-onchain"', html)
         self.assertIn('id="view-newcoin-evidence"', html)
@@ -6319,6 +6322,20 @@ class NewCoinPanelTests(unittest.TestCase):
                               "cohort": {"generated_at": now}})
             out = view(Path(tmp))
         self.assertEqual(out["freshness"]["oldest_block"], "cohort")
+
+    def test_dashboard_adds_parent_lifecycle_without_cross_repo_import(self) -> None:
+        data = self._data() if hasattr(self, "_data") else None
+        if data is None:
+            from ta.dashboard import DashboardData
+            data = DashboardData(CONFIG_DIR)
+        payload = data.newcoin()
+        self.assertIn("lifecycle", payload)
+        ids = {row["id"] for row in payload["lifecycle"]}
+        self.assertIn("newcoin-lifecycle-live-probe", ids)
+        self.assertEqual(
+            len(payload["lifecycle"]),
+            sum((payload["lifecycle_counts"] or {}).values()),
+        )
 
 
 class DailyResearchRetryTests(unittest.TestCase):

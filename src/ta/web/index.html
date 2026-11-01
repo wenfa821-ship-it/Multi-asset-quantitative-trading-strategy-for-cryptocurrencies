@@ -511,7 +511,12 @@
     <div id="nc-bars" class="kpis kpis-balanced"></div>
     <div id="nc-gates" style="margin-top:12px"></div>
     <div class="muted" style="margin-top:8px">这个项目与<b>多资产组合策略不共用闸门</b>：
-      它按"决策过程是否可回看"判，不按统计显著性判（低频主观决策 30 笔也构不成分布）。</div>
+      它按"决策过程是否可回看"判，不按统计显著性判（低频主观决策 30 笔也构不成分布）。
+      研究记录不占风险预算；只有 <code>portfolio_admitted</code> 的纸面持仓受组合闸门约束。</div>
+  </section>
+  <section class="span12"><h2>全生命周期阶段</h2>
+    <div class="muted" style="margin-bottom:8px">来自主项目治理进度表；这里只读展示，不导入新币项目代码。</div>
+    <div id="nc-lifecycle" class="scroll"></div>
   </section>
 </div>
 
@@ -765,7 +770,7 @@ function ncBar(label, ok, detail) {
 }
 
 function renderNewcoin(nc) {
-  const ids = ['nc-gates','nc-candidates','nc-raw','nc-scores','nc-progress','nc-sources','nc-changelog'];
+  const ids = ['nc-gates','nc-lifecycle','nc-candidates','nc-raw','nc-scores','nc-progress','nc-sources','nc-changelog'];
   const badge = $('#nc-badge');
   const collection = $('#collection');
   if (!nc || !nc.available) {
@@ -842,6 +847,11 @@ function renderNewcoin(nc) {
     : ('对齐后：过闸 ' + ((coAligned.passed || {}).tokens || 0) + ' vs 未过闸 '
        + ((coAligned.failed || {}).tokens || 0) + ' 标的（<20 只作方向）｜同轮配对中位 '
        + (coPaired.median_diff == null ? '—' : Math.round(coPaired.median_diff) + ' bps'));
+  const live = nc.live_v1 || {};
+  const liveCounts = live.counts || {};
+  const paper = (nc.paper_book || {}).book || {};
+  const lifecycle = nc.lifecycle || [];
+  const lifecycleCounts = nc.lifecycle_counts || {};
   $('#nc-bars').innerHTML = [
 
     ncKpi('版本', 'v' + esc(nc.version), '包 ' + esc(nc.package_version || '?')),
@@ -859,6 +869,13 @@ function renderNewcoin(nc) {
       ? '最近一轮 ' + esc(String((nc.candidates.rounds.slice(-1)[0] || {}).ts || '').slice(5, 16))
         + '（每 6 小时一轮，一轮一个文件）'
       : '还没有轮次索引'),
+  ncKpi('纸面组合', String(paper.open_count || 0) + ' / ' + String(paper.research_open_count || 0),
+    '准入持仓 / 研究记录；敞口 ' + ((paper.exposure_pct || 0) * 100).toFixed(1) + '%'),
+  ncKpi('LIVE-V1', String(liveCounts.satisfied || 0) + '/' + String(liveCounts.total || 0),
+    '挡路 ' + String(liveCounts.blocking || 0) + ' 项；等用户 ' + String(liveCounts.waiting_user || 0)),
+  ncKpi('生命周期', String(lifecycleCounts.done || 0) + '/' + String(lifecycle.length),
+    Object.entries(lifecycleCounts).filter(([k]) => k !== 'done')
+      .map(([k, v]) => (NC_STATE[k] || k) + ' ' + v).join(' · ') || '全部完成'),
   ncKpi('报告时刻', esc(age), nc.stale ? '超过 26 小时没更新' : esc(frText)),
   ].join('');
 
@@ -874,6 +891,15 @@ function renderNewcoin(nc) {
     ncBar('剔除最赚 3 笔后为正', rb['positive_without_top3'],
       '净额 ' + (j.net_usd ?? 0) + ' → 剔除后 ' + (j.net_usd_without_top3 ?? 0) + ' USDT') +
     `<div class="muted" style="margin-top:6px">结案四分类：① 兑现 ${b.played_out || 0} · ② 按条件失效 ${b.invalidated || 0} · ③ 时间盒 ${b.time_box || 0} · ④ 执行/数据 ${b.execution_or_data || 0}｜放弃记录 ${j.skipped || 0} 条（与买入同权）</div>`;
+
+  $('#nc-lifecycle').innerHTML = lifecycle.length ? `
+    <table><thead><tr><th>阶段</th><th>状态</th><th>闸门 / 当前证据</th><th>下一步</th></tr></thead>
+    <tbody>${lifecycle.map(row => `<tr>
+      <td><b>${esc(row.item || row.id)}</b></td>
+      <td><span class="chip">${esc(NC_STATE[row.state] || row.state || '')}</span></td>
+      <td class="dim">${esc(row.gate || '—')}</td>
+      <td class="dim">${esc(row.next || '—')}</td>
+    </tr>`).join('')}</tbody></table>` : '<div class="muted">还没有生命周期进度数据。</div>';
 
   const rows = (nc.candidates && nc.candidates.rows) || [];
   $('#nc-candidates').innerHTML = rows.length ? `
