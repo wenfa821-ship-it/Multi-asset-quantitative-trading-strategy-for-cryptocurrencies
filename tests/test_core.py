@@ -2273,6 +2273,9 @@ class DashboardTests(unittest.TestCase):
                 {"ts": now - 200, "kind": "order", "client_order_id": "open-1",
                  "symbol": "SOL/USDT", "side": "buy", "qty": 3.0, "price": 0.0,
                  "status": "open", "tag": "trend_breakout"},
+                {"ts": now - 100, "kind": "equity", "equity": 100.0,
+                 "positions": {"ETH/USDT": 2.0},
+                 "marks": {"ETH/USDT": 2_500.0}},
             ]
             (work / "data" / "ledger.okx_demo.jsonl").write_text(
                 "\n".join(_json.dumps(row) for row in rows) + "\n", encoding="utf-8"
@@ -2299,7 +2302,11 @@ class DashboardTests(unittest.TestCase):
                 }],
             }
             with patch.object(data, "live_venue", return_value=live), \
-                    patch.object(data, "live_swap_positions", return_value=swap):
+                    patch.object(data, "live_swap_positions", return_value=swap), \
+                    patch.object(
+                        data, "_live_client",
+                        side_effect=AssertionError("order center must not fetch queued quotes"),
+                    ):
                 center = data.order_center()
 
         self.assertEqual(center["summary"]["spot_positions"], 1)
@@ -2322,6 +2329,8 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(groups["options"]["count"], 0)
         self.assertEqual(groups["newcoin"]["count"], 0)
         self.assertEqual(center["queued"][0]["qty"], 2.0)
+        self.assertEqual(center["queued"][0]["price"], 2_500.0)
+        self.assertEqual(center["queued"][0]["price_source"], "ledger_mark")
         self.assertEqual(center["closed"][0]["symbol"], "BTC/USDT")
 
     def test_asset_pnl_separates_spot_perp_and_paper_newcoin(self) -> None:

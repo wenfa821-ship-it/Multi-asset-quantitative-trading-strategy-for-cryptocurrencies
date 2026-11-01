@@ -932,6 +932,8 @@ class DashboardData:
         closed = trades if trades is not None else self.trades()
         now_ms = int(time.time() * 1000)
         since_ms = now_ms - 24 * 60 * 60 * 1000
+        equity_rows = [row for row in ledger if row.get("kind") == "equity"]
+        latest_equity = equity_rows[-1] if equity_rows else {}
 
         position_details = list(live.get("position_details") or [])
         if not position_details and live.get("available"):
@@ -948,8 +950,6 @@ class DashboardData:
         } for item in position_details]
         contract_positions = list(swap.get("positions") or [])
         if not swap.get("available"):
-            equity_rows = [row for row in ledger if row.get("kind") == "equity"]
-            latest_equity = equity_rows[-1] if equity_rows else {}
             sizes = inferred_contract_sizes(ledger)
             marks = latest_equity.get("marks") or {}
             for symbol, raw_qty in (latest_equity.get("positions") or {}).items():
@@ -1062,30 +1062,25 @@ class DashboardData:
             for row in position_details
             if row.get("price")
         }
-        missing = [symbol for symbol in queued if symbol not in prices]
-        if missing:
-            try:
-                exchange = self._live_client()
-                try:
-                    tickers = exchange.fetch_tickers(missing)
-                except Exception:  # noqa: BLE001 - fall back to per-symbol public quotes
-                    tickers = {}
-                for symbol in missing:
-                    try:
-                        ticker = tickers.get(symbol) or exchange.fetch_ticker(symbol)
-                        price = float(ticker.get("last") or 0.0)
-                    except Exception:  # noqa: BLE001 - one quote must not break the center
-                        price = 0.0
-                    if price > 0:
-                        prices[symbol] = price
-            except Exception:  # noqa: BLE001 - render quantity even when quotes fail
-                pass
+        # Queued intents may reference symbols outside the current positions.
+        # Those displayed amounts use the latest ledger mark, never a synchronous
+        # second market-data fan-out. The old fetch_tickers(missing) path was the
+        # dominant slow request on 2026-11-01 (~60s in order_center).
+        marks = latest_equity.get("marks") or {}
+        price_sources = {symbol: "venue" for symbol in prices}
+        for symbol, raw_mark in marks.items():
+            mark = float(raw_mark or 0.0)
+            if mark > 0 and symbol not in prices:
+                prices[str(symbol)] = mark
+                price_sources[str(symbol)] = "ledger_mark"
         queued_rows = []
         for row in queued.values():
             price = prices.get(row["symbol"])
             if price:
                 row["price"] = round(price, 12)
                 row["notional"] = round(float(row["qty"]) * price, 2)
+                row["price_source"] = price_sources.get(row["symbol"], "")
+                row["price_as_of"] = int(latest_equity.get("ts") or now_ms)
             queued_rows.append(row)
         queued_rows.sort(key=lambda row: row["last_ts"], reverse=True)
 
@@ -2646,7 +2641,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "1", "true", "yes"
                 }
                 payload = json.dumps(
-                    self.data.snapshot_cached(compact=compact, max_stale=120.0),
+                    self.data.snapshot_cached(compact=compact, max_stale=600.0),
                     ensure_ascii=False,
                     default=str,
                 )
