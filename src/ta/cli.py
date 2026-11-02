@@ -332,6 +332,12 @@ def build_parser() -> argparse.ArgumentParser:
     discover.add_argument("--min-liquidity", type=float, default=0.0, help="0 = use onchain.safety floor")
     discover.add_argument("--write", default="data/onchain/watchlist.json")
     discover.add_argument("--no-enrich", action="store_true", help="skip per-token market data")
+    discover.add_argument(
+        "--max-runtime",
+        type=float,
+        default=240.0,
+        help="单轮发现的总墙钟上限（秒，默认 240）；超时保留旧清单并非零退出",
+    )
     return parser
 
 
@@ -1375,7 +1381,7 @@ DATA_COMMANDS = {
 
 
 def cmd_scan_discover(args: argparse.Namespace) -> int:
-    from .onchain.discovery import discover, save_watchlist
+    from .onchain.discovery import DiscoveryTimeout, discover, save_watchlist
     from .onchain.http import HttpClient
 
     config = Config.load(args.config_dir)
@@ -1387,13 +1393,21 @@ def cmd_scan_discover(args: argparse.Namespace) -> int:
     floor = args.min_liquidity or config.onchain.safety.min_liquidity_usd
     print(f"发现来源: DexScreener 公开 feed（profiles / boosts）"
           f"{'' if args.no_enrich else ' + 逐币行情'} | 流动性下限 ${floor:,.0f}")
-    candidates = discover(
-        config.onchain,
-        client,
-        limit=args.limit,
-        min_liquidity_usd=floor,
-        enrich=not args.no_enrich,
-    )
+    try:
+        candidates = discover(
+            config.onchain,
+            client,
+            limit=args.limit,
+            min_liquidity_usd=floor,
+            enrich=not args.no_enrich,
+            max_runtime_seconds=args.max_runtime,
+        )
+    except DiscoveryTimeout as exc:
+        print(
+            f"发现超时：{exc}（上限 {args.max_runtime:g}s）；"
+            f"保留旧清单 {config.path(args.write)}"
+        )
+        return 2
     if not candidates:
         print("没有拿到候选（feed 为空，或全部低于流动性下限）")
         return 1

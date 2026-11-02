@@ -912,6 +912,27 @@ class TrendingDiscoveryTests(unittest.TestCase):
         self.assertEqual(client.token_calls, 3)
         self.assertEqual(rows, [])
 
+    def test_discovery_has_a_whole_round_deadline(self) -> None:
+        """Per-call timeouts don't bound a loop that retries across many tokens."""
+        from unittest import mock
+
+        from ta.onchain.discovery import DiscoveryTimeout, discover
+
+        class _Client:
+            def get_json(self, url):  # noqa: ANN001
+                raise AssertionError("deadline must fire before the first request")
+
+        config = Config.load(CONFIG_DIR).onchain
+        with mock.patch("ta.onchain.discovery.time.monotonic", side_effect=[0.0, 100.0]):
+            with self.assertRaises(DiscoveryTimeout):
+                discover(
+                    config,
+                    _Client(),
+                    limit=40,
+                    min_liquidity_usd=10_000,
+                    max_runtime_seconds=60,
+                )
+
     def test_watchlist_write_is_atomic_and_preserves_the_old_file_on_failure(self) -> None:
         from ta.onchain.discovery import Candidate, save_watchlist
 

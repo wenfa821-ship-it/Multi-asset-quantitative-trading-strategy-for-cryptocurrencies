@@ -560,6 +560,9 @@ python3 scripts/onchain_cost_wall.py --sizes 50,250,1000
 ```bash
 # 0) 产出候选清单（发现层）
 python3 -m ta scan discover --limit 25 --write data/onchain/watchlist.json
+# 整轮默认 240 秒封顶；超时会非零退出并保留旧清单
+python3 -m ta scan discover --limit 40 --min-liquidity 10000 \
+  --max-runtime 180 --write data/onchain/watchlist.json
 
 # 定时扫描并落盘时间戳快照（每 5 分钟一轮）
 python3 -m ta scan watch --mints-from data/onchain/watchlist.json --interval 300
@@ -578,6 +581,9 @@ python3 -m ta scan evaluate --horizons 5,60,1440
 
 明确不做的事：**不狂刷任何站点**。请求走共享 `HttpClient`（缓存 + 退避重试 + 限速）——
 一份候选清单不值得把 IP 刷进黑名单，能不能抓本来也取决于对方条款。
+每次请求有自己的硬截止，但网络故障时若逐个代币重试，单次截止加起来仍可能拖很久；
+因此 `discover` 另有一层**整轮墙钟预算**（默认 240 秒，可用 `--max-runtime` 调整）。
+预算耗尽时不会写半份新清单：CLI 非零退出，旧 watchlist 原样保留。
 
 **2026-09-29 实测**（流动性下限用我们自己的 $50k）：
 

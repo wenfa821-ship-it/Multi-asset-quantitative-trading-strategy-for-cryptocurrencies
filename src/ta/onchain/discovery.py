@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -89,6 +90,15 @@ class Candidate:
         return self.txns_m5 > 0 or self.txns_h1 > 0
 
 
+class DiscoveryTimeout(RuntimeError):
+    """The whole discovery round exceeded its wall-clock budget."""
+
+
+def _check_deadline(deadline: float | None) -> None:
+    if deadline is not None and time.monotonic() >= deadline:
+        raise DiscoveryTimeout("discovery wall-clock budget exhausted")
+
+
 def _promoted(client: HttpClient, url: str, source: str, chain: str) -> list[Candidate]:
     """DexScreener promotion feeds: who is being pushed right now."""
     payload = client.get_json(url)
@@ -139,7 +149,13 @@ def _enrich(client: HttpClient, candidate: Candidate) -> tuple[Candidate, bool]:
     return candidate, True
 
 
-def _trending(client: HttpClient, chain: str, *, pages: int = 5) -> list[Candidate]:
+def _trending(
+    client: HttpClient,
+    chain: str,
+    *,
+    pages: int = 5,
+    deadline: float | None = None,
+) -> list[Candidate]:
     """GeckoTerminal trending pools: the trading universe, not the promoted one.
 
     Whatever is trending is, by construction, being traded right now - which is
@@ -148,8 +164,11 @@ def _trending(client: HttpClient, chain: str, *, pages: int = 5) -> list[Candida
     """
     out: list[Candidate] = []
     for page in range(1, pages + 1):
+        _check_deadline(deadline)
         try:
             payload = client.get_json(TRENDING_URL.format(chain=chain, page=page))
+        except DiscoveryTimeout:
+            raise
         except Exception:  # noqa: BLE001 - one dead page must not kill discovery
             break
         rows = (payload or {}).get("data") or []
@@ -200,13 +219,20 @@ def discover(
     require_active: bool = True,
     min_txns_h1: int = 10,
     trending_pages: int = 5,
+    max_runtime_seconds: float = 240.0,
 ) -> list[Candidate]:
     """Merge the promotion feeds, enrich, pre-filter by our own cost rule, rank."""
+    deadline = (
+        time.monotonic() + max_runtime_seconds
+        if max_runtime_seconds > 0
+        else None
+    )
     floor = (
         config.safety.min_liquidity_usd if min_liquidity_usd is None else min_liquidity_usd
     )
     merged: dict[str, Candidate] = {}
     for url, source in ((PROFILES_URL, "dexscreener:profiles"), (BOOSTS_URL, "dexscreener:boosts")):
+        _check_deadline(deadline)
         try:
             for candidate in _promoted(client, url, source, chain):
                 existing = merged.get(candidate.mint)
@@ -215,6 +241,8 @@ def discover(
                 else:
                     existing.sources = sorted(set(existing.sources + candidate.sources))
                     existing.boost_amount = max(existing.boost_amount, candidate.boost_amount)
+        except DiscoveryTimeout:
+            raise
         except Exception:  # noqa: BLE001 - one dead feed must not kill discovery
             continue
 
@@ -222,7 +250,9 @@ def discover(
     # per-token enrichment call that the promotion feeds need.
     if trending_pages > 0:
         try:
-            for candidate in _trending(client, chain, pages=trending_pages):
+            for candidate in _trending(
+                client, chain, pages=trending_pages, deadline=deadline
+            ):
                 existing = merged.get(candidate.mint)
                 if existing is None:
                     merged[candidate.mint] = candidate
@@ -242,6 +272,8 @@ def discover(
                             setattr(existing, field_name, getattr(candidate, field_name))
                     if candidate.price_usd > 0:
                         existing.price_usd = candidate.price_usd
+        except DiscoveryTimeout:
+            raise
         except Exception:  # noqa: BLE001 - a dead source must not kill discovery
             pass
 
@@ -253,6 +285,7 @@ def discover(
         pending = [c for c in candidates if c.price_usd <= 0 or c.liquidity_usd <= 0]
         failures = 0
         for candidate in pending:
+            _check_deadline(deadline)
             candidate, ok = _enrich(client, candidate)
             ready.append(candidate)
             if ok:
