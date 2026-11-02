@@ -1917,10 +1917,46 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(first["generated_at"], 1)
         self.assertEqual(stale["generated_at"], 1)
         deadline = _time.time() + 1.0
-        while calls["n"] < 2 and _time.time() < deadline:
+        while data._snap_refreshing and _time.time() < deadline:
             _time.sleep(0.01)
         self.assertEqual(calls["n"], 2)
         self.assertEqual(data.snapshot_cached(ttl=10.0)["generated_at"], 2)
+
+    def test_stale_snapshot_requests_do_not_wait_for_background_rebuild(self) -> None:
+        """A cold refresh must not turn stale-while-revalidate into a blocking wait.
+
+        Regression for the 2026-11-02 slowdown: the background rebuild held
+        `_snap_lock` for its full network-bound duration, so requests arriving
+        during that rebuild waited for the new payload instead of returning the
+        stale one immediately.
+        """
+        import time as _time
+
+        from ta.dashboard import DashboardData
+
+        data = DashboardData(CONFIG_DIR)
+        calls = {"n": 0}
+
+        def fake_snapshot():
+            calls["n"] += 1
+            if calls["n"] > 1:
+                _time.sleep(0.4)
+            return {"generated_at": calls["n"]}
+
+        data.snapshot = fake_snapshot  # type: ignore[method-assign]
+        data.snapshot_cached(ttl=10.0)
+        data.snapshot_cached(ttl=0.0, max_stale=10.0)  # starts background rebuild
+
+        started = _time.perf_counter()
+        stale = data.snapshot_cached(ttl=0.0, max_stale=10.0)
+        elapsed = _time.perf_counter() - started
+
+        self.assertEqual(stale["generated_at"], 1)
+        self.assertLess(elapsed, 0.2, "stale request was blocked by the background rebuild")
+        deadline = _time.time() + 1.0
+        while calls["n"] < 2 and _time.time() < deadline:
+            _time.sleep(0.01)
+        self.assertEqual(calls["n"], 2)
 
     def _stub_summary(self, data, **over: object) -> None:
         base = {

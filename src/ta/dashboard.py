@@ -2430,8 +2430,14 @@ class DashboardData:
 
     def _refresh_snapshot_cache(self, compact: bool) -> None:
         try:
+            # Build outside the cache lock.  Holding it here made every request
+            # arriving during a stale-while-revalidate refresh block until the
+            # (possibly network-bound) rebuild finished, so the page still
+            # stalled for 10+ seconds despite having a perfectly usable stale
+            # payload.  Only the cache swap and the refreshing marker need the
+            # lock; concurrent cold-cache callers remain single-flight.
+            payload = self.snapshot(compact=True) if compact else self.snapshot()
             with self._snap_lock:
-                payload = self.snapshot(compact=True) if compact else self.snapshot()
                 self._snap_caches[compact] = (time.time(), payload)
         finally:
             with self._snap_lock:
