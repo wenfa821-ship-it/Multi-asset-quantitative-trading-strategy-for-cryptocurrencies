@@ -69,7 +69,7 @@ IV/RV 新鲜样本，属外部条件）；期权腿的 20% 额度在 1.0 里**�
 
 <!-- PROGRESS:BEGIN -->
 
-> 生成自 `docs/progress.json`（`python3 scripts/progress.py`），更新于 2026-11-02。
+> 生成自 `docs/progress.json`（`python3 scripts/progress.py`），更新于 2026-11-04。
 > **每轮先读这张表，收尾时更新它** —— 它是「下一步做什么」的唯一事实来源。
 
 | # | 项目 | 状态 | 闸门 / 依据 | 下一步 |
@@ -152,6 +152,7 @@ IV/RV 新鲜样本，属外部条件）；期权腿的 20% 额度在 1.0 里**�
 | `carry-capacity-audit` | carry 名额价值审计：区分重复拦截与独立、多日持续的加槽需求 | **✅ 完成** | 新增 `ta.carry_capacity`、`scripts/carry_capacity.py`、`reports/carry-capacity.md` 并接入每日任务。2026-10-29..31 UTC：155 次 spot 5/5 容量拦截，但去重后仅 **10 个独立代币**，低于扩容门槛 20；其中 6 个候选连续 3 天 expected_net 均高于 20 bps，说明存在持续机会但样本宽度不足。没有修改 max_positions 或任何下单参数 | 维持 5/5。只有独立代币达到 ≥20 且至少一个候选连续 3 天过净边际时，才进入用户审批的加槽审查；报告随每日任务自动更新 |
 | `dashboard-equity-range-ui` | 运营看板视觉重构与权益曲线粒度/自定义区间统计 | **✅ 完成** | 前端视觉层已重构：品牌统一为 **HS · 多资产组合量化交易策略 / 数字货币**；权益曲线支持分时/日/周/月/年粒度，并由开始、结束时间自定义统计区间，实时显示区间损益、收益率、起止权益、峰谷、最大回撤和原始/聚合点数。已移除 24H/7D/30D/90D/1Y/ALL 快捷区间。多资产 KPI 为桌面 4×2，新币 KPI 为 5×2，平板 2 列、窄屏 1 列。浏览器已实测 1280/900/390px | 随 v1.2.4 发布后继续复用 `#equity-granularity`、`equityDateInput()`、`aggregateEquity()` 和 `renderEquityChart()`；新增图表时保持粒度与自定义时间输入可复核 |
 | `dashboard-order-center` | 看板信息架构重构：双策略工作区、精简策略参数与统一订单中心 | **✅ 完成** | v1.2.4 保留两个一级策略分类并列：多资产组合策略与新币主观量化策略；二级页面由当前策略的「页面」下拉切换。多资产内部为总览/策略与风控/订单中心/损益明细/市场研究/运维与留痕；链上研究已迁入新币策略。订单中心固定列出六类资产，OKX 合仓/分仓多空持仓统一并入「当前持仓」，显示资产类别、方向、数量、价格、金额、浮动盈亏和模式；读取失败时回退账本快照。核心快照按文件签名复用解析并按 20 秒 TTL / 120 秒 stale-while-revalidate 提供，新币、链上研究、环境监测和留痕拆到独立接口后台加载；实测热请求约 0.02 秒，页面重载约 0.7 秒。 | 本地改动待当前日批/周批/300 行阈值触发后统一发布；后续持续复核六类资产归组、OKX 持仓模式、缓存失效和账本回退口径 |
+| `dashboard-portfolio-console` | 全球多资产量化平台式看板整体重设计：常驻页面导航、组合配置视图与机构级信息层级 | **✅ 完成** | 2026-11-04 完成静态前端重设计：顶部改为双策略工作区 + 常驻二级页面导航，取消隐藏下拉选择；总览升级为 Portfolio Command Center，新增现金与六类资产总名义敞口的组合配置条；重做深色机构级视觉、KPI 主次层级、面板标题、告警与表格状态。保留既有 API 契约和双策略边界，未改 Python 服务、配置或交易路径。已实测 1440/1280/900/600px，概览、损益归因和订单中心无横向错位。 | 维护：新增页面或资产类别时必须同步桌面导航、组合配置图例和各断点；数据口径继续以现有快照 API 为唯一来源 |
 | `dashboard-asset-pnl` | 分资产损益：现货、合约多/空、TradFi、期权、新币及纸面研究 | **✅ 完成** | 新增 `DashboardData.asset_pnl`：用账本 fills 的已实现配对和最新 equity 快照 marks 计算当前浮动；合约通过 order/fill 数量中位数推断合约乘数，衍生品 mark 从基础标的价格回退。资金费按 bill_ts 前最近权益快照中的合约方向归入多/空单，资产表同时展示已实现、当前浮动、资金费和综合损益。详情页另列账户已实现、浮动、资金费、交易+资金费、权益累计变动和其他净变动；新币研究纸面净额单列 | 本地改动待当前日批/周批/300 行阈值触发后统一发布；后续若账本新增资产类型或期权成交，复核分类、资金费方向与合约乘数映射 |
 | `production-security-hardening` | 实盘前安全闭环：密钥不进入公开仓库、看板不向任意网页暴露、真实资金需要多重确认、OKX key 禁止提现权限 | **waiting_decision** | 2026-11-01 复核：当前工作树密钥审计 **PASS**，`.env` / `.env.live` 权限均 **600**；可达历史仍有旧 **OKX Demo API key ID** 命中（39 commits / 49 paths，无 secret），历史审计继续按失败门禁保留。当前代理出口 **42.200.177.25**，Demo 可读，但 Live Key 的 `/account/config` 仍返回 **50110**；`TA_ALERT_WEBHOOK_URL` 缺失。最近一次 `live_readiness` 仍为 **0/5**：181 笔/32 天、执行 12/30、管道 1/14、资金费 9/30。代码侧多重实盘闸门、禁止 withdraw、看板 CORS 与 CI 密钥扫描均已完成，剩余动作全部需要用户在 OKX / 告警服务侧执行。 | 等待用户完成三件事：① 在 OKX 吊销旧 Demo key、创建新 key 并更新 `.env`；② 为当前出口 42.200.177.25 加入 Live key 白名单，或先固定专用出口；③ 提供 `TA_ALERT_WEBHOOK_URL`。完成后运行 `security_audit.py --history`、只读 Live `/account/config` 与 `live_readiness.py` 复核；在此之前不进入实盘 |
 | `demo-canary` | v1.1.28 部署后的 OKX Demo 实际订单往返、临时账本与对账闭环 | **✅ 完成** | 2026-10-28 00:08 CST 受控 canary：DOGE/USDT 买入约 $23（293.929712 DOGE），随后只卖出本次到账的 293.929712 DOGE；买卖各一笔 filled，临时 ledger 2 笔成交，book position=0，fees=$0.04595591，现金净损耗 $0.09004537（含双边费与约 19bps 价差），OMS reconcile ok=true。场馆最终 DOGE free=0、open orders=0、canary closed orders=2；生产 ledger 无 canary ID/tag；runner 全程继续 tick，deploy-verify 仍 PASS | 维护：发布或交易所适配变更后重跑同规模 canary；真实资金仍受 live readiness 0/5 与 live key IP 白名单阻断 |
@@ -167,7 +168,7 @@ IV/RV 新鲜样本，属外部条件）；期权腿的 20% 额度在 1.0 里**�
 | `newcoin-lifecycle-scale-retire` | 新币策略全生命周期 · L9 扩规模与退出归档 | **🔜 下一版本** | ≥50 结案且剔除最赚 3 笔后仍为正；定义回撤、停机、密钥撤销、持仓清算和历史归档条件 | 当前结果门槛未过；只有证据、运营和风控闸门全部满足才允许扩规模，否则保持研究/纸面状态 |
 | `dashboard-feature-sync` | 新增代码功能同步到看板：新币 L0-L9、研究记录/准入持仓、LIVE-V1 与采集状态 | **✅ 完成** | 新币总览直接读取父项目 lifecycle rows 与兄弟项目发布的 paper_book/live_v1，不跨仓库 import；页面实测显示 10 个生命周期阶段、纸面 0 准入/14 研究、LIVE-V1 12/13 | 维护：以后新增新币生命周期阶段或执行/持仓状态时，同时更新发布 JSON、父项目聚合字段与页面测试；没有看板入口的功能不算完成 |
 
-**合计**：✅ 完成 79 · 🔜 下一版本 2 · ⏳ 等数据 9 · waiting_decision 2。
+**合计**：✅ 完成 80 · 🔜 下一版本 2 · ⏳ 等数据 9 · waiting_decision 2。
 <!-- PROGRESS:END -->
 
 上表由 `docs/progress.json` 生成（`python3 scripts/progress.py`；`--check` 会检查过期）。

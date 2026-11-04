@@ -227,6 +227,22 @@
   .pnl-total b{font-size:22px;font-variant-numeric:tabular-nums}
   .pnl-total span{color:var(--dim);font-size:11px}
   #asset-pnl-table{min-width:860px}
+  .allocation{display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);gap:20px;align-items:center}
+  .allocation-total{padding:14px 16px;border:1px solid #294455;border-radius:11px;
+    background:linear-gradient(145deg,#122630,#0b161f)}
+  .allocation-total span{display:block;color:var(--dim);font-size:10px;letter-spacing:.7px;text-transform:uppercase}
+  .allocation-total strong{display:block;margin-top:5px;font-size:24px;font-variant-numeric:tabular-nums}
+  .allocation-total small{display:block;margin-top:4px;color:var(--dim);font-size:10.5px}
+  .allocation-main{min-width:0}
+  .allocation-bar{display:flex;height:28px;overflow:hidden;border-radius:8px;border:1px solid #2a4051;background:#081018}
+  .allocation-segment{min-width:2px;height:100%;border-right:1px solid rgba(7,11,17,.75)}
+  .allocation-segment:last-child{border-right:0}
+  .allocation-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:11px}
+  .allocation-item{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:8px;align-items:center;
+    padding:8px 9px;border:1px solid rgba(46,68,86,.62);border-radius:8px;background:#0c1721}
+  .allocation-dot{width:7px;height:7px;border-radius:2px}
+  .allocation-item span{color:#91a7b8;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .allocation-item b{font-size:11.5px;font-variant-numeric:tabular-nums;color:#dbe8f0}
   @media(max-width:760px){
     .page-banner{align-items:flex-start;flex-direction:column;gap:8px}
     .page-banner .page-meta{text-align:left;white-space:normal}
@@ -268,6 +284,203 @@
   }
   @media(max-width:480px){
     .kpis-balanced,#nc-bars{grid-template-columns:1fr}
+  }
+
+  /* 2026-11-04 institutional portfolio-console redesign ------------------- */
+  :root{
+    --bg:#070b11; --bg2:#0a1119; --panel:#0d1621; --panel2:#111d2a;
+    --line:#203244; --line2:#2c4358; --fg:#eef6fc; --dim:#8fa5b8;
+    --up:#4bd6a2; --down:#ff6b7f; --warn:#efbf66; --accent:#56d9c2;
+    --accent2:#65a7ff; --crit:#ff6478;
+    --shadow:0 18px 45px rgba(0,0,0,.25);
+  }
+  html{background:var(--bg)}
+  body{
+    font-size:14px;
+    background:
+      radial-gradient(1000px 620px at 10% -12%,rgba(86,217,194,.10),transparent 60%),
+      radial-gradient(900px 560px at 92% -8%,rgba(101,167,255,.08),transparent 62%),
+      linear-gradient(180deg,#0b131d 0,#070b11 390px);
+  }
+  body::before{
+    content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;opacity:.22;
+    background-image:linear-gradient(rgba(101,167,255,.07) 1px,transparent 1px),
+      linear-gradient(90deg,rgba(101,167,255,.07) 1px,transparent 1px);
+    background-size:64px 64px;
+    mask-image:linear-gradient(to bottom,#000 0,transparent 560px);
+  }
+  header{
+    background:rgba(7,11,17,.94);
+    border-bottom:1px solid rgba(86,217,194,.16);
+    box-shadow:0 14px 38px rgba(0,0,0,.3);
+  }
+  .header-shell{max-width:1600px;padding:12px 28px 0}
+  .header-primary{
+    grid-template-columns:minmax(286px,.72fr) minmax(660px,1.65fr) auto;
+    gap:18px;min-height:48px;
+  }
+  .brand{min-width:270px;gap:13px}
+  .brand-mark{
+    width:44px;height:44px;border-radius:13px;
+    background:linear-gradient(145deg,#6ae6cb,#5b9fff 78%);
+    color:#061016;font-size:14px;letter-spacing:.9px;
+    box-shadow:0 0 0 1px rgba(255,255,255,.12),0 12px 26px rgba(86,217,194,.18);
+  }
+  .brand h1{font-size:19px;font-weight:760;letter-spacing:-.15px}
+  .brand-sub{margin-top:4px;color:#a9bfce;font-size:11.5px;letter-spacing:.35px}
+  .brand-sub>b{color:#e1edf4;font-size:12.5px;font-weight:780;margin-right:5px}
+  .brand-market{
+    padding:2px 7px;border-color:rgba(86,217,194,.2);
+    background:rgba(86,217,194,.065);color:#b8ddd5;font-size:10.5px;
+  }
+  .app-nav{
+    max-width:none;width:100%;padding:0;border:0;background:transparent;
+    justify-self:stretch;justify-content:space-between;gap:18px;
+  }
+  .workspace-switch{
+    flex:0 0 auto;gap:2px;padding:3px;border:1px solid var(--line);
+    border-radius:10px;background:#0a121b;
+  }
+  .workspace-switch button{
+    padding:9px 13px;border-radius:7px;font-size:12px;font-weight:680;color:#859caf;
+  }
+  .workspace-switch button.active{
+    color:#eaf8f4;background:linear-gradient(180deg,#163229,#11251f);
+    box-shadow:inset 0 0 0 1px rgba(86,217,194,.35),0 6px 18px rgba(0,0,0,.2);
+  }
+  .nav-more{position:static;min-width:0}
+  #more-toggle{display:none}
+  #more-menu[hidden]{display:flex!important}
+  #more-menu{
+    position:static;display:flex;min-width:0;padding:0;border:0;background:transparent;
+    box-shadow:none;gap:2px;align-items:center;
+  }
+  .workspace-pages{display:flex;align-items:center;gap:2px;min-width:0}
+  #more-menu [data-view]{
+    position:relative;padding:9px 10px;border-radius:7px;font-size:11.5px;
+    color:#8ca2b4;white-space:nowrap;text-align:center;
+  }
+  #more-menu [data-view]:hover{color:#e9f5fb;background:#101e2b}
+  #more-menu [data-view].active{
+    color:#eaf8f4;background:#142739;
+    box-shadow:inset 0 -2px 0 var(--accent);
+  }
+  .header-actions{gap:9px}
+  .header-actions .readonly{
+    padding:6px 9px;border:1px solid rgba(86,217,194,.2);border-radius:999px;
+    color:#a6c6bf;background:rgba(86,217,194,.045);font-size:10px;letter-spacing:.3px;
+  }
+  #refresh{
+    border:1px solid #2b675a;background:#10251f;color:#bcefe3;
+    border-radius:8px;padding:7px 11px;
+  }
+  #refresh:hover{background:#16362d;border-color:#4c9d8a}
+  .header-status{
+    margin-top:9px;padding:9px 0 11px;border-top:1px solid rgba(72,99,121,.3);
+    color:#8299ab;font-size:10.5px;
+  }
+  .header-status>.badge{font-size:10.5px;letter-spacing:.2px}
+  .header-status>span+span::before{background:#263b4d;margin:0 11px}
+  main{max-width:1600px;padding:24px 28px 46px;gap:16px}
+  section{
+    border-radius:15px;border-color:rgba(42,65,84,.86);padding:20px;
+    background:linear-gradient(155deg,rgba(14,24,35,.97),rgba(9,16,24,.96));
+    box-shadow:var(--shadow);
+  }
+  section:hover{border-color:#304c62}
+  section h2{
+    display:flex;align-items:center;gap:9px;font-size:12px;font-weight:730;
+    letter-spacing:.45px;color:#cad9e5;margin-bottom:14px;
+  }
+  section h2::before{
+    width:3px;height:13px;border-radius:2px;margin:0;
+    background:linear-gradient(var(--accent),var(--accent2));box-shadow:none;
+  }
+  .page-banner{
+    position:relative;overflow:hidden;min-height:104px;padding:22px 24px;
+    border-color:#294353;
+    background:
+      linear-gradient(100deg,rgba(18,39,45,.98),rgba(12,23,33,.96) 48%,rgba(13,23,36,.94)),
+      radial-gradient(500px 220px at 90% 20%,rgba(86,217,194,.12),transparent 70%);
+  }
+  .page-banner::after{
+    content:"";position:absolute;right:-30px;top:-90px;width:300px;height:220px;
+    border:1px solid rgba(86,217,194,.09);border-radius:50%;transform:rotate(-16deg);
+    box-shadow:0 0 0 36px rgba(101,167,255,.025),0 0 0 72px rgba(86,217,194,.018);
+    pointer-events:none;
+  }
+  .page-banner .eyebrow{color:#72deca;font-size:9px;letter-spacing:2px}
+  .page-banner h2{display:block;font-size:26px;font-weight:760;letter-spacing:-.45px;margin:5px 0 7px}
+  .page-banner h2::before{display:none}
+  .page-banner p{max-width:850px;color:#91a8ba;font-size:12.5px;line-height:1.7}
+  .page-banner .page-meta{
+    color:#92aabd;font-size:10.5px;letter-spacing:.45px;
+    padding:7px 10px;border:1px solid rgba(97,167,255,.18);border-radius:8px;
+    background:rgba(10,21,31,.62);
+  }
+  .kpis-balanced{gap:12px}
+  .kpi{
+    position:relative;overflow:hidden;min-height:116px;padding:15px 16px;
+    border-color:#263b4d;border-radius:12px;
+    background:linear-gradient(145deg,rgba(20,34,47,.98),rgba(11,20,29,.97));
+  }
+  .kpi::after{
+    content:"";position:absolute;left:16px;right:16px;top:0;height:1px;
+    background:linear-gradient(90deg,transparent,rgba(86,217,194,.45),transparent);
+  }
+  .kpi:nth-child(1),.kpi:nth-child(2){
+    background:linear-gradient(145deg,rgba(20,45,48,.98),rgba(12,24,32,.97));
+  }
+  .kpi:nth-child(1) .v,.kpi:nth-child(2) .v{font-size:30px}
+  .kpi .k{color:#89a1b2;font-size:10px;letter-spacing:.75px;text-transform:uppercase}
+  .kpi .v{font-size:25px;font-weight:760;letter-spacing:-.45px}
+  .kpi .s{color:#7f96a9;font-size:10.5px}
+  .pnl-grid{gap:10px}
+  .pnl-card{
+    border-color:#263c4e;border-radius:11px;
+    background:linear-gradient(155deg,#111e2a,#0b151f);
+  }
+  .pnl-card span{font-size:10px;letter-spacing:.35px}
+  .pnl-card strong{font-size:21px;letter-spacing:-.3px}
+  .pnl-card.paper{border-color:#6c5b2c;background:linear-gradient(155deg,#201f14,#12160f)}
+  .pnl-total{border-color:#2d4658;background:linear-gradient(100deg,#101f2a,#0d1822)}
+  .flag{border-radius:10px;padding:11px 13px}
+  .flag b{font-size:11.5px;letter-spacing:.2px}
+  .flag .muted{display:block;margin-top:3px;line-height:1.55}
+  .pulse-grid{gap:10px}
+  .pulse-item{border-color:#273d4d;border-radius:10px;background:#0d1923}
+  .pulse-item span{font-size:10px;letter-spacing:.4px}
+  .pulse-item strong{font-size:20px}
+  .scroll{border:1px solid rgba(40,61,78,.55);border-radius:10px}
+  .scroll table{border-collapse:separate;border-spacing:0}
+  .scroll thead th{background:#101d29}
+  .scroll tbody tr:nth-child(even){background:rgba(255,255,255,.012)}
+  .chart-wrap{border-color:#294354;background:linear-gradient(180deg,#0e1b26,#091119)}
+  .strategy-item,.order-card{border-color:#284052;background:#0d1924}
+  .chip{border-radius:7px;background:#101d29}
+  footer{max-width:1600px;padding:4px 28px 38px;color:#72889a}
+  @media(max-width:1320px){
+    .header-primary{grid-template-columns:minmax(260px,.7fr) minmax(0,1.4fr) auto;gap:12px}
+    #more-menu [data-view]{padding:8px 7px;font-size:11px}
+  }
+  @media(max-width:1120px){
+    .header-primary{grid-template-columns:minmax(0,1fr) auto}
+    .brand{grid-column:1}.header-actions{grid-column:2}
+    .app-nav{grid-column:1/-1;grid-row:2;justify-content:flex-start;flex-wrap:wrap;gap:9px}
+    .nav-more,#more-menu,.workspace-pages{flex-wrap:wrap}
+  }
+  @media(max-width:760px){
+    .header-shell{padding:10px 15px 0}
+    .brand h1{font-size:17px}.brand-sub{font-size:9px}
+    .app-nav{flex-direction:column;align-items:stretch}
+    .workspace-switch{display:grid;grid-template-columns:1fr 1fr}
+    #more-menu{overflow-x:auto;flex-wrap:nowrap;padding-bottom:2px}
+    .workspace-pages{flex-wrap:nowrap}
+    main{padding:16px 14px 30px;gap:12px}
+    section{padding:15px;border-radius:12px}
+    .page-banner{padding:18px;min-height:0}.page-banner h2{font-size:23px}
+    .allocation{grid-template-columns:1fr;gap:12px}
+    .allocation-legend{grid-template-columns:repeat(2,minmax(0,1fr))}
   }
 </style>
 </head>
@@ -330,11 +543,18 @@
 <main>
 <div id="view-overview" class="viewgrid">
   <section class="span12 page-banner">
-    <div><div class="eyebrow">LIVE OVERVIEW</div><h2>交易总览</h2>
-      <p>账户、权益、风险信号与系统状态集中在一页；策略参数和订单流水分别进入对应工作区。</p></div>
-    <div class="page-meta">只读监控 · OKX Demo</div>
+    <div><div class="eyebrow">PORTFOLIO COMMAND CENTER</div><h2>多资产组合总览</h2>
+      <p>组合层视角：资金规模、损益归因、风险状态与执行健康集中呈现；参数、订单和研究细节按工作区下钻。</p></div>
+    <div class="page-meta">GLOBAL MULTI-ASSET · OKX DEMO</div>
   </section>
   <section class="span12"><h2>关键指标</h2><div id="kpis" class="kpis kpis-balanced"></div></section>
+  <section class="span12">
+    <div class="panel-head">
+      <div><h2>组合配置</h2><div class="panel-sub">现金余额与六类资产的总名义敞口；分类按资产与方向拆分</div></div>
+      <div class="page-meta" id="allocation-as-of">等待数据</div>
+    </div>
+    <div id="overview-allocation"></div>
+  </section>
   <section class="span12"><h2>资产损益</h2>
     <div id="asset-pnl-overview" class="pnl-grid"></div>
     <div class="muted" style="margin-top:8px">综合损益 = 已实现 + 当前浮动 + 资金费；新币研究纸面损益单列。</div>
@@ -380,7 +600,7 @@
 
 <div id="view-pnl" class="viewgrid" hidden>
   <section class="span12 page-banner">
-    <div><div class="eyebrow">PNL BREAKDOWN</div><h2>损益明细</h2>
+    <div><div class="eyebrow">PERFORMANCE ATTRIBUTION</div><h2>组合损益与归因</h2>
       <p>按资产类别拆开已实现与当前浮动损益；合约持仓按实际合约乘数换算，纸面新币研究与 Demo 账户分列。</p></div>
     <div class="page-meta" id="asset-pnl-as-of">等待数据</div>
   </section>
@@ -397,7 +617,7 @@
 
 <div id="view-strategy" class="viewgrid" hidden>
   <section class="span12 page-banner">
-    <div><div class="eyebrow">STRATEGY &amp; RISK</div><h2>策略与风控</h2>
+    <div><div class="eyebrow">ALLOCATION, STRATEGY &amp; RISK</div><h2>策略配置与风险</h2>
       <p>默认只展示策略状态和关键参数；完整阈值、标的和准入依据按需展开，避免同一条参数重复占屏。</p></div>
     <div class="page-meta">先看门禁，再看参数</div>
   </section>
@@ -415,7 +635,7 @@
 
 <div id="view-orders" class="viewgrid" hidden>
   <section class="span12 page-banner">
-    <div><div class="eyebrow">ORDER CENTER</div><h2>订单中心</h2>
+    <div><div class="eyebrow">EXECUTION &amp; ORDER MANAGEMENT</div><h2>交易执行与订单中心</h2>
       <p>当前持仓、排队信号、未成交委托、已平仓交易和事件流使用同一套标的、时间、数量与金额口径。</p></div>
     <div class="page-meta" id="order-freshness">等待数据</div>
   </section>
@@ -465,7 +685,7 @@
 
 <div id="view-market" class="viewgrid" hidden>
   <section class="span12 page-banner">
-    <div><div class="eyebrow">MARKET RESEARCH</div><h2>市场研究</h2>
+    <div><div class="eyebrow">RESEARCH &amp; SIGNAL LAB</div><h2>研究与信号实验室</h2>
       <p>多资产策略只保留资金费率、期权与环境监测；链上候选与扫描已迁入新币量化策略。</p></div>
     <div class="page-meta">研究结论与执行风险分开</div>
   </section>
@@ -476,7 +696,7 @@
 
 <div id="view-operations" class="viewgrid" hidden>
   <section class="span12 page-banner">
-    <div><div class="eyebrow">OPERATIONS</div><h2>运维与留痕</h2>
+    <div><div class="eyebrow">DATA &amp; OPERATIONS CONTROL</div><h2>数据与运营控制</h2>
       <p>服务健康、告警阈值、决策记录和原始文件集中在这里；订单事件已移入订单中心。</p></div>
     <div class="page-meta">运行状态 · 审计证据</div>
   </section>
@@ -1444,6 +1664,47 @@ function renderOverviewPulse(oc) {
     <div class="pulse-item"><span>已平仓净额</span><strong class="${cls(s.closed_net || 0)}">${money(s.closed_net || 0)}</strong></div>`;
 }
 
+function renderOverviewAllocation(oc, summary) {
+  oc = oc || {};
+  summary = summary || {};
+  const colors = {
+    cash:'#58d9c1', spot:'#65a7ff', perp_long:'#52d68c', perp_short:'#f1bc63',
+    tradfi:'#b89cff', options:'#ff9b71', newcoin:'#ffd66e'
+  };
+  const rows = [
+    {key:'cash',label:'现金',value:Number(summary.cash || 0)},
+    ...(oc.position_groups || []).map(group => ({
+      key:group.key,label:group.label,value:Number(group.notional || 0)
+    })),
+  ];
+  const total = rows.reduce((sum, row) => sum + Math.max(0, row.value), 0);
+  if (!total) {
+    $('#overview-allocation').innerHTML = '<div class="muted">暂无资金与持仓数据。</div>';
+    $('#allocation-as-of').textContent = '等待数据';
+    return;
+  }
+  const shown = rows.filter(row => row.value > 0);
+  $('#overview-allocation').innerHTML = `<div class="allocation">
+    <div class="allocation-total">
+      <span>Gross capital view</span>
+      <strong>${usd(total)}</strong>
+      <small>现金 ${usd(summary.cash || 0)} · ${shown.length} 个活动类别</small>
+    </div>
+    <div class="allocation-main">
+      <div class="allocation-bar" aria-label="组合配置占比">${shown.map(row =>
+        `<i class="allocation-segment" title="${esc(row.label)} ${usd(row.value)}"
+          style="width:${(row.value / total * 100).toFixed(3)}%;background:${colors[row.key] || '#7897aa'}"></i>`
+      ).join('')}</div>
+      <div class="allocation-legend">${rows.map(row =>
+        `<div class="allocation-item"><i class="allocation-dot"
+          style="background:${colors[row.key] || '#7897aa'}"></i>
+          <span>${esc(row.label)}</span><b>${usd(row.value)}</b></div>`
+      ).join('')}</div>
+    </div>
+  </div>`;
+  $('#allocation-as-of').textContent = oc.live ? `实时敞口 · ${ts(oc.as_of)}` : '账本敞口';
+}
+
 function renderOrderCenter(oc, rows) {
   oc = oc || {};
   const s = oc.summary || {};
@@ -1956,6 +2217,7 @@ async function refresh() {
       by_strategy: d.trades.by_strategy || []
     };
     renderOrderCenter(orderCenter, d.timeline);
+    renderOverviewAllocation(orderCenter, d.summary);
     renderAssetPnl(d.asset_pnl);
     if (LAST_ONCHAIN) renderOnchain(LAST_ONCHAIN);
     renderOptions(d.options);
