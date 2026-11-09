@@ -371,6 +371,14 @@ def markdown(date: str, stats: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def review_exit_code(stats: dict) -> int:
+    """A missing-data day is a valid report; only an evaluated broken pair is exit 2."""
+    if not stats.get("equity_rows"):
+        return 0
+    pair_check = stats.get("pair_check") or {}
+    return 0 if pair_check.get("ok") else 2
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", default="",
@@ -414,8 +422,7 @@ def main() -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding="utf-8")
         print(f"wrote {path}")
-    pair_check = stats.get("pair_check") or {}
-    return 0 if pair_check.get("ok") else 2
+    return review_exit_code(stats)
 
 
 if __name__ == "__main__":

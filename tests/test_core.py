@@ -3156,6 +3156,17 @@ class DailyReviewGeneratorTests(unittest.TestCase):
         self.assertIn("无法核对持仓与配对守恒", text)
         self.assertNotIn("0 条现货腿 + 0 条永续腿", text)
         self.assertNotIn("**PASS**：0 组", text)
+        self.assertEqual(module.review_exit_code(stats), 0)
+
+    def test_a_measured_pair_break_still_returns_nonzero(self) -> None:
+        module = self._module()
+
+        stats = {
+            "equity_rows": 1,
+            "pair_check": {"available": True, "ok": False},
+        }
+
+        self.assertEqual(module.review_exit_code(stats), 2)
 
     def test_capacity_blocks_report_expected_net_edge_opportunity(self) -> None:
         module = self._module()
