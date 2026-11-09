@@ -3134,6 +3134,29 @@ class DailyReviewGeneratorTests(unittest.TestCase):
         self.assertEqual(stats["blocked_total"], 1)
         self.assertEqual(stats["legs"], (1, 1))
 
+    def test_missing_equity_is_not_reported_as_a_flat_book(self) -> None:
+        module = self._module()
+        import datetime
+
+        base = int(datetime.datetime(2026, 11, 8, 1, 0, tzinfo=module.CST).timestamp() * 1000)
+        stats = module.summarise(
+            [{"kind": "risk", "ts": base, "action": "venue degraded"}],
+            *module.day_window("2026-11-08"),
+        )
+        stats["pair_check"] = {
+            "available": False,
+            "ok": False,
+            "reason": "当日没有 equity 记录，无法核对持仓与配对守恒",
+        }
+
+        text = module.markdown("2026-11-08", stats)
+
+        self.assertIn("无 equity 记录，无法计算权益与收益", text)
+        self.assertIn("当日没有 equity 记录，不能解释为 0 仓位", text)
+        self.assertIn("无法核对持仓与配对守恒", text)
+        self.assertNotIn("0 条现货腿 + 0 条永续腿", text)
+        self.assertNotIn("**PASS**：0 组", text)
+
     def test_capacity_blocks_report_expected_net_edge_opportunity(self) -> None:
         module = self._module()
         import datetime

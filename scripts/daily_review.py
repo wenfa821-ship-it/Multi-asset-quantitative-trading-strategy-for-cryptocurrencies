@@ -274,6 +274,7 @@ def markdown(date: str, stats: dict) -> str:
     out: list[str] = []
     add = out.append
     start, end = stats["equity_start"], stats["equity_end"]
+    has_equity = int(stats.get("equity_rows") or 0) > 0
     delta = (end - start) if (start is not None and end is not None) else None
     pct = (delta / start * 100) if (delta is not None and start) else None
     add(f"### {date} 数字（`scripts/daily_review.py` 生成）\n")
@@ -282,10 +283,15 @@ def markdown(date: str, stats: dict) -> str:
     if delta is not None:
         add(f"| 权益 | {start:,.2f} → **{end:,.2f} = {delta:+,.2f}（{pct:+.3f}%）** |")
         add(f"| 峰 / 谷 | {stats['equity_peak']:,.2f} / {stats['equity_trough']:,.2f} |")
+    else:
+        add("| 数据覆盖 | **无 equity 记录，无法计算权益与收益** |")
     add(f"| 成交 | **{len(stats['fills'])} 笔**，手续费 **${stats['fill_fees']:,.4f}** |")
-    add(f"| 资金费 | **{signed_usd(stats['funding_total'], 4)} / "
-        f"{stats['funding_rows']} 次结算**"
-        f"（最大 {stats['funding_top'][0]} {signed_usd(stats['funding_top'][1])}） |")
+    if has_equity or stats["funding_rows"]:
+        add(f"| 资金费 | **{signed_usd(stats['funding_total'], 4)} / "
+            f"{stats['funding_rows']} 次结算**"
+            f"（最大 {stats['funding_top'][0]} {signed_usd(stats['funding_top'][1])}） |")
+    else:
+        add("| 资金费 | **无法判定**：当日没有 equity/资金费记录 |")
     back = stats.get("funding_backfilled") or {}
     if back.get("count"):
         unknown = (f"；另有 {back['unknown_bill_ts']} 条没有账单时刻（旧行，按未知处理）"
@@ -316,7 +322,10 @@ def markdown(date: str, stats: dict) -> str:
                 f"无法逐笔核对；**账面百分比不要单独引用** |")
     elif live.get("reason"):
         add(f"| ↳ 实盘费率口径 | 拿不到：{live['reason']} |")
-    add(f"| 期末持仓 | {stats['legs'][0]} 条现货腿 + {stats['legs'][1]} 条永续腿 |")
+    if has_equity:
+        add(f"| 期末持仓 | {stats['legs'][0]} 条现货腿 + {stats['legs'][1]} 条永续腿 |")
+    else:
+        add("| 期末持仓 | **未知**：当日没有 equity 记录，不能解释为 0 仓位 |")
     pair_check = stats.get("pair_check")
     if pair_check is not None:
         if not pair_check.get("available"):
@@ -382,14 +391,21 @@ def main() -> int:
         print(f"no ledger at {args.ledger}")
         return 1
     stats = summarise(rows, start_ms, end_ms)
-    try:
-        carry_symbols = read_carry_symbols(PROJECT / args.config_dir)
-        stats["pair_check"] = pair_conservation(stats["positions"], carry_symbols)
-    except (OSError, ValueError, KeyError) as exc:
+    if stats["equity_rows"]:
+        try:
+            carry_symbols = read_carry_symbols(PROJECT / args.config_dir)
+            stats["pair_check"] = pair_conservation(stats["positions"], carry_symbols)
+        except (OSError, ValueError, KeyError) as exc:
+            stats["pair_check"] = {
+                "available": False,
+                "ok": False,
+                "reason": f"cannot read {args.config_dir}: {type(exc).__name__}: {exc}",
+            }
+    else:
         stats["pair_check"] = {
             "available": False,
             "ok": False,
-            "reason": f"cannot read {args.config_dir}: {type(exc).__name__}: {exc}",
+            "reason": "当日没有 equity 记录，无法核对持仓与配对守恒",
         }
     body = markdown(date, stats)
     print(body)
