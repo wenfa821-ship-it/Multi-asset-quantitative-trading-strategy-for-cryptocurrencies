@@ -151,6 +151,7 @@ class OMS:
         local_book,
         *,
         cash_baseline: float | None = None,
+        cash_flow_offset: float = 0.0,
         cash_tolerance: float = 1.0,
         ignore_positions: set[str] | frozenset[str] = frozenset(),
     ) -> ReconciliationReport:
@@ -194,7 +195,10 @@ class OMS:
         if cash_baseline is None:
             local_snapshot["cash_check"] = "skipped (no baseline)"
         else:
-            expected = round(cash_baseline + local_snapshot["cash"], 8)
+            expected = round(
+                cash_baseline + local_snapshot["cash"] - float(cash_flow_offset),
+                8,
+            )
             # Compare against cash WITHOUT the open positions' unrealised PnL.
             # `cash` is ccxt's `free`/`total`, which on OKX is `eq` = cashBal + upl,
             # so using it made the residual drift with the mark price of every open
@@ -209,7 +213,8 @@ class OMS:
             if abs(actual - expected) > cash_tolerance:
                 diffs.append(
                     f"cash delta: expected {expected} (baseline {cash_baseline} + our flow "
-                    f"{local_snapshot['cash']}) but venue shows {actual}"
+                    f"{local_snapshot['cash']} - offset {cash_flow_offset}) "
+                    f"but venue shows {actual}"
                 )
         return ReconciliationReport(
             ok=not diffs, diffs=diffs, venue=venue_snapshot, local=local_snapshot

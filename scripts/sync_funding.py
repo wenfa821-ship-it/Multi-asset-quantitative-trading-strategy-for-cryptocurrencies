@@ -134,7 +134,19 @@ def main() -> int:
             # today" from "written today but settled earlier" (2026-10-12).
             bill_ts=int(bill.get("ts") or 0) or None,
         )
-    book = ledger.rebuild_book(base_ccy="USDT", venue=args.venue)
+    contract_sizes = {
+        symbol: float(
+            (((venue.ex.markets or {}).get(symbol) or {}).get("contractSize") or 1.0)
+        )
+        for symbol in {
+            str(event.get("symbol") or "")
+            for event in ledger.events
+            if event.get("kind") == "fill" and ":" in str(event.get("symbol") or "")
+        }
+    }
+    book = ledger.rebuild_book(
+        base_ccy="USDT", venue=args.venue, contract_sizes=contract_sizes
+    )
     print(f"recorded {len(fresh)} row(s), {total:+.6f} USDT")
     print(f"book cash flow is now {book.cash:+.4f} (funding included)")
     return 0

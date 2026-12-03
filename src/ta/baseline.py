@@ -31,6 +31,10 @@ class VenueBaseline:
     # reconciliation comparison; 0.0 on baselines written before this existed, in
     # which case the caller falls back to `cash`.
     cash_bal: float = 0.0
+    # Cumulative ledger cash flow at the moment this baseline was taken. A
+    # mid-history reset must compare the DELTA since this offset, not the entire
+    # append-only ledger again.
+    ledger_cash: float = 0.0
     positions: dict[str, float] = field(default_factory=dict)
     created_at: str = ""
     note: str = ""
@@ -51,6 +55,7 @@ def load(path: str | Path) -> VenueBaseline | None:
         venue=str(payload.get("venue", "")),
         cash=float(payload.get("cash", 0.0)),
         cash_bal=float(payload.get("cash_bal", 0.0) or 0.0),
+        ledger_cash=float(payload.get("ledger_cash", 0.0) or 0.0),
         positions={k: float(v) for k, v in (payload.get("positions") or {}).items()},
         created_at=str(payload.get("created_at", "")),
         note=str(payload.get("note", "")),
@@ -64,22 +69,35 @@ def save(path: str | Path, baseline: VenueBaseline) -> Path:
     return target
 
 
-def from_account(venue: str, account: AccountState, note: str = "") -> VenueBaseline:
+def from_account(
+    venue: str,
+    account: AccountState,
+    note: str = "",
+    *,
+    ledger_cash: float = 0.0,
+) -> VenueBaseline:
     return VenueBaseline(
         venue=venue,
         cash=account.cash,
         cash_bal=account.cash_bal or 0.0,
+        ledger_cash=float(ledger_cash),
         positions={s: round(p.qty, 12) for s, p in account.positions.items()},
         created_at=iso(),
         note=note or "created automatically on first successful account read",
     )
 
 
-def load_or_create(path: str | Path, venue: str, account: AccountState) -> tuple[VenueBaseline, bool]:
+def load_or_create(
+    path: str | Path,
+    venue: str,
+    account: AccountState,
+    *,
+    ledger_cash: float = 0.0,
+) -> tuple[VenueBaseline, bool]:
     """Return (baseline, created). Creates it on first use."""
     existing = load(path)
     if existing is not None:
         return existing, False
-    baseline = from_account(venue, account)
+    baseline = from_account(venue, account, ledger_cash=ledger_cash)
     save(path, baseline)
     return baseline, True

@@ -101,11 +101,15 @@ def signed_usd(amount: float, places: int = 2) -> str:
 def _funding_series(directory: Path) -> dict:
     """费率序列（`ta.funding`）；从 scripts/ 直接跑时 src 不在 sys.path 上。"""
     try:
-        from ta.funding import income_from_rates, load_funding_dir
+        from ta.funding import income_from_rates, inferred_contract_sizes, load_funding_dir
     except ImportError:
         sys.path.insert(0, str(PROJECT / "src"))
-        from ta.funding import income_from_rates, load_funding_dir  # noqa: PLC0415
-    return load_funding_dir(directory), income_from_rates
+        from ta.funding import (  # noqa: PLC0415
+            income_from_rates,
+            inferred_contract_sizes,
+            load_funding_dir,
+        )
+    return load_funding_dir(directory), income_from_rates, inferred_contract_sizes
 
 
 def live_rate_funding(
@@ -122,7 +126,7 @@ def live_rate_funding(
     `|qty × mark|`；空头收正费率、多头付 —— 方向按 `positions` 的符号定。
     """
     directory = Path(funding_dir) if funding_dir else PROJECT / "data" / "history" / "funding"
-    series_by_symbol, income_from_rates = _funding_series(directory)
+    series_by_symbol, income_from_rates, inferred_contract_sizes = _funding_series(directory)
     if not series_by_symbol:
         return {"available": False, "total": None, "by_symbol": {},
                 "reason": f"没有费率文件（{directory}）"}
@@ -136,9 +140,17 @@ def live_rate_funding(
     last = equity_rows[-1]
     # 口径计算只有一份实现（`ta.funding.income_from_rates`）—— 复盘与看板共用，
     # 免得两处各写一遍然后在某天悄悄漂开。
-    return {"available": True,
-            **income_from_rates(last.get("positions") or {}, last.get("marks") or {},
-                                series_by_symbol, start_ms, end_ms)}
+    return {
+        "available": True,
+        **income_from_rates(
+            last.get("positions") or {},
+            last.get("marks") or {},
+            series_by_symbol,
+            start_ms,
+            end_ms,
+            contract_sizes=inferred_contract_sizes(rows),
+        ),
+    }
 
 
 def read_carry_symbols(config_dir: Path) -> list[str]:
@@ -157,7 +169,11 @@ def read_carry_symbols(config_dir: Path) -> list[str]:
     return sorted(set(config.universe.symbols_by_tier.get("carry") or []))
 
 
-def pair_conservation(positions: dict, carry_symbols: list[str]) -> dict:
+def pair_conservation(
+    positions: dict,
+    carry_symbols: list[str],
+    contract_sizes: dict[str, float] | None = None,
+) -> dict:
     """Check that every held carry symbol has both non-zero legs.
 
     This is deliberately limited to the configured carry universe, not "every
@@ -182,23 +198,95 @@ def pair_conservation(positions: dict, carry_symbols: list[str]) -> dict:
     missing_perp = sorted(held_spot - held_perp)
     wrong_spot_sign = sorted(symbol for symbol in held_spot if spot[symbol] <= 0)
     wrong_perp_sign = sorted(symbol for symbol in held_perp if perp[symbol] >= 0)
+    size_mismatches: list[dict] = []
+    contract_sizes = contract_sizes or {}
+    for symbol in sorted(held_spot & held_perp):
+        spot_qty = abs(float(spot[symbol]))
+        perp_contracts = abs(float(perp[symbol]))
+        contract_size = float(contract_sizes.get(f"{symbol}:USDT", 0.0) or 0.0)
+        if contract_size <= 0:
+            continue
+        perp_base = perp_contracts * contract_size
+        difference = spot_qty - perp_base
+        tolerance = max(2.0 * contract_size, 1e-9)
+        if abs(difference) > tolerance:
+            size_mismatches.append({
+                "symbol": symbol,
+                "spot_qty": round(spot_qty, 12),
+                "perp_contracts": round(perp_contracts, 12),
+                "contract_size": round(contract_size, 12),
+                "perp_base": round(perp_base, 12),
+                "difference": round(difference, 12),
+                "tolerance": round(tolerance, 12),
+            })
     return {
         "available": True,
-        "ok": not (missing_spot or missing_perp or wrong_spot_sign or wrong_perp_sign),
+        "ok": not (
+            missing_spot
+            or missing_perp
+            or wrong_spot_sign
+            or wrong_perp_sign
+            or size_mismatches
+        ),
         "active_pairs": len(held_spot | held_perp),
         "missing_spot": missing_spot,
         "missing_perp": missing_perp,
         "wrong_spot_sign": wrong_spot_sign,
         "wrong_perp_sign": wrong_perp_sign,
+        "size_mismatches": size_mismatches,
     }
+
+
+def find_equity_anomalies(
+    equity_rows: list[dict],
+    *,
+    jump_threshold_pct: float = 1.0,
+    recovery_threshold_pct: float = 0.5,
+) -> list[dict]:
+    """Find isolated one-sample equity jumps that recover at the next sample.
+
+    A transient account/mark read can write one bad equity value and recover on
+    the next tick. Counting that row as a real peak/trough creates a fake
+    drawdown in the daily review.
+    """
+    ordered = sorted(equity_rows, key=_event_time_ms)
+    anomalies: list[dict] = []
+    for index in range(1, len(ordered) - 1):
+        previous = float(ordered[index - 1].get("equity") or 0.0)
+        current = float(ordered[index].get("equity") or 0.0)
+        following = float(ordered[index + 1].get("equity") or 0.0)
+        if previous <= 0 or current <= 0 or following <= 0:
+            continue
+        jump_pct = abs(current - previous) / previous * 100.0
+        recovery_pct = abs(following - previous) / previous * 100.0
+        if jump_pct >= jump_threshold_pct and recovery_pct <= recovery_threshold_pct:
+            anomalies.append({
+                "ts": _event_time_ms(ordered[index]),
+                "equity": current,
+                "previous": previous,
+                "next": following,
+                "jump_pct": jump_pct,
+                "recovery_pct": recovery_pct,
+            })
+    return anomalies
 
 
 def summarise(rows: list[dict], start_ms: int, end_ms: int) -> dict:
     """Everything the review quotes, in one place so it cannot drift from itself."""
     day = [r for r in rows if start_ms <= _event_time_ms(r) < end_ms]
     kinds = collections.Counter(r.get("kind") for r in day)
-    equity_rows = [r for r in day if r.get("kind") == "equity"]
+    equity_rows = sorted(
+        [r for r in day if r.get("kind") == "equity"],
+        key=_event_time_ms,
+    )
     equities = [float(r.get("equity") or 0.0) for r in equity_rows]
+    anomalies = find_equity_anomalies(equity_rows)
+    anomaly_ts = {int(row["ts"]) for row in anomalies}
+    clean_equities = [
+        float(row.get("equity") or 0.0)
+        for row in equity_rows
+        if _event_time_ms(row) not in anomaly_ts
+    ]
     fills = [r for r in day if r.get("kind") == "fill"]
     funding = [r for r in day if r.get("kind") == "funding"]
     funding_by_symbol: dict[str, float] = {}
@@ -245,11 +333,13 @@ def summarise(rows: list[dict], start_ms: int, end_ms: int) -> dict:
     perp = {s: q for s, q in positions.items() if ":" in s and abs(q) > 1e-9}
     return {
         "kinds": dict(kinds),
-        "equity_start": equities[0] if equities else None,
-        "equity_end": equities[-1] if equities else None,
-        "equity_peak": max(equities) if equities else None,
-        "equity_trough": min(equities) if equities else None,
+        "equity_start": clean_equities[0] if clean_equities else None,
+        "equity_end": clean_equities[-1] if clean_equities else None,
+        "equity_peak": max(clean_equities) if clean_equities else None,
+        "equity_trough": min(clean_equities) if clean_equities else None,
         "equity_rows": len(equities),
+        "equity_rows_used": len(clean_equities),
+        "equity_anomalies": anomalies,
         "fills": fills,
         "fill_fees": sum(float(r.get("fee") or 0.0) for r in fills
                          if str(r.get("fee_ccy") or "USDT").upper() == "USDT"),
@@ -283,6 +373,22 @@ def markdown(date: str, stats: dict) -> str:
     if delta is not None:
         add(f"| 权益 | {start:,.2f} → **{end:,.2f} = {delta:+,.2f}（{pct:+.3f}%）** |")
         add(f"| 峰 / 谷 | {stats['equity_peak']:,.2f} / {stats['equity_trough']:,.2f} |")
+        anomalies = stats.get("equity_anomalies") or []
+        if anomalies:
+            labels = []
+            for row in anomalies[:3]:
+                when = datetime.datetime.fromtimestamp(
+                    int(row["ts"]) / 1000, CST
+                ).strftime("%m-%d %H:%M:%S")
+                labels.append(
+                    f"{when} {float(row['equity']):,.2f}"
+                    f"（前后 {float(row['previous']):,.2f}→{float(row['next']):,.2f}）"
+                )
+            suffix = f"；另有 {len(anomalies) - 3} 条" if len(anomalies) > 3 else ""
+            add(
+                f"| 跳变体检 | 排除 **{len(anomalies)} 条孤立异常**："
+                + "；".join(labels) + suffix + " |"
+            )
     else:
         add("| 数据覆盖 | **无 equity 记录，无法计算权益与收益** |")
     add(f"| 成交 | **{len(stats['fills'])} 笔**，手续费 **${stats['fill_fees']:,.4f}** |")
@@ -342,6 +448,11 @@ def markdown(date: str, stats: dict) -> str:
                 problems.append("现货非多头 " + "、".join(pair_check["wrong_spot_sign"]))
             if pair_check["wrong_perp_sign"]:
                 problems.append("永续非空头 " + "、".join(pair_check["wrong_perp_sign"]))
+            for row in pair_check.get("size_mismatches") or []:
+                problems.append(
+                    f"{row['symbol']} 数量差 {row['difference']:+.8g}"
+                    f"（允许 ±{row['tolerance']:.8g}）"
+                )
             add(f"| 配对守恒 | **FAIL**：{'；'.join(problems)} |")
     add(f"| 拦下 | {stats['blocked_total']} 次"
         + (f"，主因：{'；'.join(f'{k}×{v}' for k, v in stats['blocked'])}"
@@ -402,7 +513,16 @@ def main() -> int:
     if stats["equity_rows"]:
         try:
             carry_symbols = read_carry_symbols(PROJECT / args.config_dir)
-            stats["pair_check"] = pair_conservation(stats["positions"], carry_symbols)
+            try:
+                from ta.funding import inferred_contract_sizes
+            except ImportError:
+                sys.path.insert(0, str(PROJECT / "src"))
+                from ta.funding import inferred_contract_sizes  # noqa: PLC0415
+            stats["pair_check"] = pair_conservation(
+                stats["positions"],
+                carry_symbols,
+                contract_sizes=inferred_contract_sizes(rows),
+            )
         except (OSError, ValueError, KeyError) as exc:
             stats["pair_check"] = {
                 "available": False,

@@ -29,8 +29,10 @@ from __future__ import annotations
 
 import bisect
 import json
+import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 FUNDING_INTERVAL_MS = 8 * 60 * 60 * 1000  # OKX settles every 8 hours
 
@@ -118,12 +120,45 @@ def series_key(symbol: str) -> str | None:
     return text.replace(":USDT", "").replace("/", "-") + "_USDT"
 
 
+def inferred_contract_sizes(rows: list[dict[str, Any]]) -> dict[str, float]:
+    """Infer base units per derivative contract from paired order/fill rows.
+
+    Equity snapshots store perpetual positions in CONTRACTS, while marks are
+    quoted per base unit. Funding notional therefore needs contract size:
+    BNB's ctVal is 0.01 and HBAR's is 100, so treating contracts as base coins
+    overstates one by 100x and understates the other by 100x.
+    """
+    orders = {
+        str(row["client_order_id"]): row
+        for row in rows
+        if row.get("kind") == "order" and row.get("client_order_id")
+    }
+    filled: dict[str, float] = {}
+    for fill in rows:
+        client_id = fill.get("client_order_id")
+        if fill.get("kind") == "fill" and client_id:
+            filled[str(client_id)] = filled.get(str(client_id), 0.0) + float(
+                fill.get("qty") or 0.0
+            )
+    ratios: dict[str, list[float]] = {}
+    for client_id, order in orders.items():
+        symbol = str(order.get("symbol") or "")
+        qty = filled.get(client_id, 0.0)
+        if ":" not in symbol or qty <= 0:
+            continue
+        ratio = float(order.get("qty") or 0.0) / qty
+        if 1e-8 <= ratio <= 1e8:
+            ratios.setdefault(symbol, []).append(ratio)
+    return {symbol: float(statistics.median(values)) for symbol, values in ratios.items()}
+
+
 def income_from_rates(
     positions: dict,
     marks: dict,
     series_by_symbol: dict[str, FundingSeries],
     start_ms: int,
     end_ms: int,
+    contract_sizes: dict[str, float] | None = None,
 ) -> dict:
     """按**公开费率**算这一篮子持仓在窗口内的资金费（多付空收）。
 
@@ -152,6 +187,12 @@ def income_from_rates(
         except (TypeError, ValueError):
             missing.append(key)
             continue
+        if ":" in str(symbol):
+            # Ledger perpetual quantities are contracts. The optional map is
+            # inferred from order(base) / fill(contracts); default 1 keeps the
+            # pure function usable for callers/tests that already pass base.
+            size = float((contract_sizes or {}).get(str(symbol), 1.0) or 1.0)
+            notional *= size
         if not notional:
             continue
         received = -1.0 if float(qty) > 0 else 1.0     # 多头付、空头收

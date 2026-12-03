@@ -24,7 +24,9 @@ from ..util import now_ms
 from .base import Venue, VenueError
 
 _STATUS_MAP = {
+    "live": "open",
     "open": "open",
+    "partially_filled": "partially_filled",
     "closed": "filled",
     "canceled": "canceled",
     "cancelled": "canceled",
@@ -53,7 +55,7 @@ class CcxtVenue(Venue):
             import ccxt  # type: ignore
         except ImportError as exc:  # pragma: no cover - environment dependent
             raise VenueError(
-                "ccxt is not installed. Run: pip install \"trading-agent[live]\" "
+                'ccxt is not installed. Run: pip install "trading-agent[live]" '
                 "(or: pip install ccxt) to use okx_demo / binance_testnet."
             ) from exc
 
@@ -154,20 +156,13 @@ class CcxtVenue(Venue):
             payload = self.ex.privateGetAccountConfig()
         except Exception as exc:  # noqa: BLE001 - live startup must fail closed
             raise VenueError(
-                "live OKX key preflight failed; check IP whitelist and credentials: "
-                f"{type(exc).__name__}"
+                f"live OKX key preflight failed; check IP whitelist and credentials: {type(exc).__name__}"
             ) from exc
         row = ((payload.get("data") or [{}])[0]) if isinstance(payload, dict) else {}
-        permissions = {
-            part.strip().lower()
-            for part in str(row.get("perm") or "").split(",")
-            if part.strip()
-        }
+        permissions = {part.strip().lower() for part in str(row.get("perm") or "").split(",") if part.strip()}
         self.api_permissions = tuple(sorted(permissions))
         if "withdraw" in permissions:
-            raise VenueError(
-                "live OKX key has WITHDRAW permission; create a trade-only key and retry"
-            )
+            raise VenueError("live OKX key has WITHDRAW permission; create a trade-only key and retry")
         if "trade" not in permissions:
             raise VenueError("live OKX key lacks TRADE permission")
 
@@ -229,8 +224,14 @@ class CcxtVenue(Venue):
     def fetch_bars(self, symbol: str, timeframe: str, limit: int) -> list[Bar]:
         rows = self.ex.fetch_ohlcv(self._venue_symbol(symbol), timeframe=timeframe, limit=limit)
         return [
-            Bar(ts=int(row[0]), open=float(row[1]), high=float(row[2]),
-                low=float(row[3]), close=float(row[4]), volume=float(row[5]))
+            Bar(
+                ts=int(row[0]),
+                open=float(row[1]),
+                high=float(row[2]),
+                low=float(row[3]),
+                close=float(row[4]),
+                volume=float(row[5]),
+            )
             for row in rows
         ]
 
@@ -419,9 +420,7 @@ class CcxtVenue(Venue):
             contracts = float(row.get("contracts") or 0.0)
             if not symbol or abs(contracts) < 1e-12:
                 continue
-            size = float(
-                (self.ex.markets.get(self._venue_symbol(symbol)) or {}).get("contractSize") or 1.0
-            )
+            size = float((self.ex.markets.get(self._venue_symbol(symbol)) or {}).get("contractSize") or 1.0)
             # CONTRACTS, not base units: the book stores whatever the fills
             # reported, and every perp fill quotes contracts (`perp_filled` in
             # paired.py multiplies by ctVal only where base units are needed).
@@ -444,7 +443,7 @@ class CcxtVenue(Venue):
                 -qty if side == "short" else qty
             )
             if abs(signed) < 1e-12:
-                swap_positions.pop(symbol, None)   # 两腿抵消 = 这个标的没有净头寸
+                swap_positions.pop(symbol, None)  # 两腿抵消 = 这个标的没有净头寸
             else:
                 swap_positions[symbol] = Position(
                     symbol=symbol,
@@ -518,6 +517,106 @@ class CcxtVenue(Venue):
             [(float(row[0]), float(row[1])) for row in levels if len(row) >= 2], qty, mid, side
         )
 
+    def max_exit_order(
+        self,
+        symbol: str,
+        qty: float,
+        *,
+        side: str = "sell",
+        max_impact_bps: float = 500.0,
+    ) -> tuple[float, float, float] | None:
+        """Largest visible-book reduction and the IOC limit that enforces it.
+
+        Returns ``(quantity, vwap_impact_bps, limit_price)``. The price limit is
+        derived from the same mid and cap as the quantity, so OKX cannot replace
+        our explicit bound with its much looser market-order estimate.
+        ``None`` means no positive quantity can execute inside the cap.
+        """
+        from ..execution.sizing import book_impact_bps, max_qty_within_impact
+
+        if qty <= 0 or max_impact_bps < 0:
+            return None
+        try:
+            book = self.ex.fetch_order_book(self._venue_symbol(symbol), limit=50)
+        except Exception:  # noqa: BLE001
+            return None
+        bids = book.get("bids") or []
+        asks = book.get("asks") or []
+        if not bids or not asks:
+            return None
+        best_bid, best_ask = float(bids[0][0]), float(asks[0][0])
+        if best_bid <= 0 or best_ask <= 0:
+            return None
+        mid = (best_bid + best_ask) / 2.0
+        raw_levels = asks if str(side).lower() == "buy" else bids
+        levels = [
+            (float(row[0]), float(row[1]))
+            for row in raw_levels
+            if len(row) >= 2
+        ]
+        buy = str(side).lower() == "buy"
+        raw_limit = mid * (1.0 + max_impact_bps / 10_000.0 if buy else 1.0 - max_impact_bps / 10_000.0)
+        try:
+            limit_price = float(self.ex.price_to_precision(self._venue_symbol(symbol), raw_limit))
+        except Exception:  # noqa: BLE001 - an unrounded explicit limit is still bounded
+            limit_price = raw_limit
+        if limit_price <= 0:
+            return None
+        price_limit_probe = getattr(self.ex, "publicGetPublicPriceLimit", None)
+        if callable(price_limit_probe):
+            market = (getattr(self.ex, "markets", None) or {}).get(symbol) or {}
+            inst_id = str(market.get("id") or self._venue_symbol(symbol))
+            try:
+                response = price_limit_probe({"instId": inst_id}) or {}
+                row = (response.get("data") or [{}])[0]
+                venue_limit = float(row.get("buyLmt" if buy else "sellLmt") or 0.0)
+            except Exception:  # noqa: BLE001 - an unknown band is not safe
+                return None
+            if venue_limit > 0 and (
+                limit_price > venue_limit if buy else limit_price < venue_limit
+            ):
+                return None
+        price_bounded_qty = min(
+            float(qty),
+            sum(
+                size
+                for price, size in levels
+                if (price <= limit_price if buy else price >= limit_price)
+            ),
+        )
+        if price_bounded_qty <= 0:
+            return None
+        executable = max_qty_within_impact(
+            levels,
+            mid,
+            side,
+            max_impact_bps,
+            max_qty=price_bounded_qty,
+        )
+        if executable <= 0:
+            return None
+        impact = book_impact_bps(levels, executable, mid, side)
+        if impact is None:
+            return None
+        return executable, impact, limit_price
+
+    def max_exit_qty(
+        self,
+        symbol: str,
+        qty: float,
+        *,
+        side: str = "sell",
+        max_impact_bps: float = 500.0,
+    ) -> tuple[float, float] | None:
+        """Backward-compatible quantity/impact wrapper around ``max_exit_order``."""
+        answer = self.max_exit_order(
+            symbol,
+            qty,
+            side=side,
+            max_impact_bps=max_impact_bps,
+        )
+        return None if answer is None else (answer[0], answer[1])
+
     def _mark_for(self, symbol: str) -> float:
         try:
             ticker = self.ex.fetch_ticker(self._venue_symbol(symbol))
@@ -537,7 +636,33 @@ class CcxtVenue(Venue):
             return None
         entry = balance.get(base) or {}
         free = entry.get("free") if isinstance(entry, dict) else None
-        return float(free) if free is not None else None
+        # A successful balance response without this asset means the balance is
+        # zero. Returning None conflated "already sold" with "could not read",
+        # which made cleanup stop after every fully-filled final order.
+        return float(free or 0.0)
+
+    def position_qty(self, symbol: str) -> float | None:
+        """Signed swap position in BASE units, or None when it cannot be verified.
+
+        `get_account()` deliberately degrades a transient `fetch_positions`
+        failure to an empty position map. That is tolerable for display, but not
+        for deciding that a carry hedge is already flat: doing so on 2026-11-14
+        sold BNB spot while leaving its short open. This probe keeps failure
+        distinct from a successful empty result.
+        """
+        target = self._venue_symbol(symbol)
+        try:
+            rows = self.ex.fetch_positions([target]) or []
+        except Exception:  # pragma: no cover - network dependent
+            return None
+        contracts = 0.0
+        for row in rows:
+            if str(row.get("symbol") or "") != symbol:
+                continue
+            qty = abs(float(row.get("contracts") or 0.0))
+            side = str(row.get("side") or "").lower()
+            contracts += -qty if side == "short" else qty
+        return contracts * self.contract_size(symbol)
 
     # ---- trading -----------------------------------------------------------
     def _create_order(self, request: OrderRequest, qty: float, params: dict) -> dict:
@@ -595,6 +720,8 @@ class CcxtVenue(Venue):
         # never `status == "open"`.
         if request.post_only:
             params["ordType"] = "post_only"
+        elif request.ioc:
+            params["ordType"] = "ioc"
         # `reduceOnly` exists on contracts, not on spot. Sending it to OKX spot
         # returns "Reduce Only is not available" (sCode 51205) and rejects the
         # order - which means NO position could ever be closed. On spot a sell is
@@ -605,9 +732,7 @@ class CcxtVenue(Venue):
         # reduceOnly-on-spot, sCode 51205). Measured 2026-10-10 while wiring the
         # 1.1 adapter: options would otherwise inherit the swap branch below.
         is_option = self.market_type == "option"
-        supports_reduce_only = (
-            bool(market.get("contract")) or self.market_type != "spot"
-        ) and not is_option
+        supports_reduce_only = (bool(market.get("contract")) or self.market_type != "spot") and not is_option
         if request.reduce_only and supports_reduce_only:
             params["reduceOnly"] = True
 
@@ -634,7 +759,7 @@ class CcxtVenue(Venue):
         # The rules live in swap_orders (unit-tested); imported locally so this
         # stays a single-hunk change to a 495-line running file.
         if market.get("contract") or self.market_type == "swap":
-            from .swap_orders import SwapOrderError, pos_side_for
+            from .swap_orders import SwapOrderError, requested_pos_side
 
             params["tdMode"] = str(getattr(self, "swap_td_mode", "cross"))
             # tdMode=cross applies to coin-margined options too, but the POSITION
@@ -642,10 +767,11 @@ class CcxtVenue(Venue):
             # OKX refuses `posSide` on one-way option books.
             if not is_option:
                 try:
-                    params["posSide"] = pos_side_for(
+                    params["posSide"] = requested_pos_side(
                         request.side,
                         reduce_only=bool(request.reduce_only),
-                        current=str(getattr(self, "default_pos_side", "long")),
+                        explicit=request.position_side,
+                        default=str(getattr(self, "default_pos_side", "long")),
                     )
                 except SwapOrderError as exc:
                     order = Order(
@@ -749,10 +875,7 @@ class CcxtVenue(Venue):
                     type=request.type,
                     price=request.price,
                     status="rejected",
-                    reason=(
-                        f"dust: {qty} {request.symbol} is below the venue minimum "
-                        f"{floor} - not sent"
-                    ),
+                    reason=(f"dust: {qty} {request.symbol} is below the venue minimum {floor} - not sent"),
                     ts=now_ms(),
                     tag=request.tag,
                 )
@@ -780,9 +903,7 @@ class CcxtVenue(Venue):
         self._orders[order.client_order_id] = order
         self._track(order)
         if order.status != "filled":
-            self._pending_orders.setdefault(
-                order.client_order_id, (order.symbol, time.time())
-            )
+            self._pending_orders.setdefault(order.client_order_id, (order.symbol, time.time()))
         return order
 
     def _to_order(self, raw: dict[str, Any], request: OrderRequest) -> Order:
@@ -874,6 +995,7 @@ class CcxtVenue(Venue):
                 fee_ccy=fee_ccy,
                 ts=now_ms(),
                 tag=order.tag or "ccxt",
+                ct_val=self.contract_size(order.symbol),
             )
         )
 
@@ -928,9 +1050,7 @@ class CcxtVenue(Venue):
                 # `self._orders` is empty) OKX refuses `ordId=<clOrdId>`, the order
                 # stays resting, and `cancel_order` returned False - an orphan with
                 # real notional. The venue takes `clOrdId` as a parameter, so say so.
-                self.ex.cancel_order(
-                    None, self._venue_symbol(symbol), {"clOrdId": client_order_id}
-                )
+                self.ex.cancel_order(None, self._venue_symbol(symbol), {"clOrdId": client_order_id})
             return True
         except Exception:
             # Fall back to the plain form: some ccxt paths resolve the id themselves.
@@ -958,9 +1078,7 @@ class CcxtVenue(Venue):
         ids: set[str] = set()
         for symbol in symbols or [None]:  # type: ignore[list-item]
             try:
-                raw_list = (
-                    self.ex.fetch_open_orders(symbol) if symbol else self.ex.fetch_open_orders()
-                )
+                raw_list = self.ex.fetch_open_orders(symbol) if symbol else self.ex.fetch_open_orders()
             except Exception:  # noqa: BLE001 - "cannot tell" must be distinguishable
                 return None
             for raw in raw_list or []:
@@ -1028,9 +1146,7 @@ class CcxtVenue(Venue):
 
     def account_snapshot(self) -> dict[str, Any]:
         snapshot = super().account_snapshot()
-        snapshot["open_orders"] = sorted(
-            {o.client_order_id for o in self.fetch_open_orders([])}
-        )
+        snapshot["open_orders"] = sorted({o.client_order_id for o in self.fetch_open_orders([])})
         return snapshot
 
     def clock_skew_ms(self) -> int:

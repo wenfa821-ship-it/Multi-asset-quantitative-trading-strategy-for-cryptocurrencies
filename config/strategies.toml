@@ -211,6 +211,17 @@ passive_entry           = true
 # sequence. Guardrails in ta/execution/rotation.py: hold the pair, notional <= 5% of
 # equity, at most one rotation per calendar day. Set false to turn it off.
 rotation_enabled        = true
+# Pair-level protection is separate from a single-leg price stop. It marks the
+# matched spot-long + perp-short position together and only exits through the
+# existing two-leg close path. Percentage thresholds use the spot leg's entry
+# notional as denominator. Enabled on 2026-11-10 for the demo-account trial;
+# the runner restarts through the normal release process to load it.
+pair_guard_enabled          = true
+pair_guard_trail_arm_bps    = 100.0   # arm after the pair earns +1.00%
+pair_guard_trail_gap_bps    = 30.0    # exit after giving back 0.30% from the high
+pair_guard_stop_loss_bps    = 60.0    # pair-level hard loss guard at -0.60%
+pair_guard_take_profit_bps  = 0.0     # optional fixed exit; 0 disables it
+pair_guard_min_hold_hours   = 24.0
 # How long the resting order is left before it is pulled and the leg goes to
 # market. Carry holds for days, so a few seconds of price drift is a cheap price
 # for 10-70 bps of spread - but the fallback is mandatory, never a wait forever.

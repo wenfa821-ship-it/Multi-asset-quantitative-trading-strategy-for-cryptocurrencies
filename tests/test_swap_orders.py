@@ -11,6 +11,7 @@ from ta.venues.swap_orders import (
     build_order_params,
     parse_position,
     pos_side_for,
+    requested_pos_side,
 )
 
 
@@ -30,6 +31,13 @@ def test_exit_keeps_the_held_side():
     """Closing a long is side=sell posSide=long - NOT opening a short."""
     assert pos_side_for("sell", reduce_only=True, current="long") == "long"
     assert pos_side_for("buy", reduce_only=True, current="short") == "short"
+
+
+def test_order_level_pos_side_overrides_a_wrapped_venue_default():
+    """The 2026-11-11 flip bug: wrapper said short, inner default said long."""
+    assert requested_pos_side(
+        "buy", reduce_only=True, explicit="short", default="long"
+    ) == "short"
 
 
 def test_exit_without_a_position_is_refused():

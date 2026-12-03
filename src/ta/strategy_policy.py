@@ -21,6 +21,7 @@ from typing import Any
 from .config import Config
 
 MIN_OOS_TRADES = 30
+MIN_LIVE_CLOSED_TRADES = 30
 EVIDENCE_STALE_HOURS = 72.0
 
 
@@ -53,6 +54,7 @@ def strategy_admission(
     config: Config,
     *,
     edge_path: str | Path | None = None,
+    retrospective_path: str | Path | None = None,
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Return production admission decisions for every enabled strategy.
@@ -72,13 +74,22 @@ def strategy_admission(
     path = Path(edge_path) if edge_path is not None else (
         Path(config.data_dir) / "readiness" / "edge.json"
     )
+    live_path = Path(retrospective_path) if retrospective_path is not None else (
+        Path(config.data_dir) / "readiness" / "strategy-retrospective.json"
+    )
     payload, load_error = _read_edge_report(path)
+    live_payload, live_error = _read_edge_report(live_path)
     generated_at = str((payload or {}).get("generated_at") or "")
     age_hours = _evidence_age_hours(payload or {}, now_ms)
     stale = bool(age_hours is not None and age_hours > EVIDENCE_STALE_HOURS)
     edge_rows = {
         str(row.get("strategy")): row
         for row in ((payload or {}).get("rows") or [])
+        if isinstance(row, dict) and row.get("strategy")
+    }
+    live_rows = {
+        str(row.get("strategy")): row
+        for row in (((live_payload or {}).get("attribution") or {}).get("rows") or [])
         if isinstance(row, dict) and row.get("strategy")
     }
 
@@ -115,6 +126,20 @@ def strategy_admission(
                 state = "quarantined"
                 admitted = False
                 reason = f"out-of-sample {return_pct:+.2f}% over {trades} trades"
+        live = live_rows.get(name) or {}
+        live_trades = int(live.get("closed_trades") or 0)
+        live_total = float(live.get("total") or 0.0)
+        if (
+            name != "carry_funding"
+            and live_trades >= MIN_LIVE_CLOSED_TRADES
+            and live_total <= 0
+        ):
+            state = "quarantined"
+            admitted = False
+            reason = (
+                f"live ledger {live_total:+.2f} USD after fees/funding "
+                f"over {live_trades} closed legs/trades"
+            )
         decisions.append(
             {
                 "strategy": name,
@@ -123,6 +148,8 @@ def strategy_admission(
                 "reason": reason,
                 "trades": trades,
                 "total_return_pct": return_pct,
+                "live_closed_trades": live_trades,
+                "live_total": round(live_total, 2) if live else None,
             }
         )
 
@@ -132,12 +159,16 @@ def strategy_admission(
         ).isoformat(),
         "policy": "oos-return-positive-v1",
         "min_oos_trades": MIN_OOS_TRADES,
+        "min_live_closed_trades": MIN_LIVE_CLOSED_TRADES,
         "evidence_path": str(path),
         "evidence_available": payload is not None,
         "evidence_generated_at": generated_at,
         "evidence_age_hours": round(age_hours, 3) if age_hours is not None else None,
         "evidence_stale": stale,
         "error": load_error,
+        "retrospective_path": str(live_path),
+        "retrospective_available": live_payload is not None,
+        "retrospective_error": live_error,
         "decisions": decisions,
         "admitted": [row["strategy"] for row in decisions if row["admitted"]],
         "quarantined": [row["strategy"] for row in decisions if not row["admitted"]],

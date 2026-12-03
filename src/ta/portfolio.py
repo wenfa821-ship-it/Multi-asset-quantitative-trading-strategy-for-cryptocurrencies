@@ -28,6 +28,7 @@ def _fill_from_event(event: dict[str, Any]) -> Fill:
         fee_ccy=str(event.get("fee_ccy", "USDT")),
         ts=int(event.get("ts", 0)),
         tag=str(event.get("tag", "")),
+        ct_val=float(event.get("ct_val", 0.0) or 0.0),
     )
 
 
@@ -68,6 +69,10 @@ class PositionBook:
     cash: float = 0.0
     positions: dict[str, Position] = field(default_factory=dict)
     marks: dict[str, float] = field(default_factory=dict)
+    # Per-symbol contract value in BASE units. Swap fills report contracts, so
+    # realised cash must multiply price differences by this value. Missing keys
+    # preserve the legacy 1.0 behaviour for spot and unknown markets.
+    contract_sizes: dict[str, float] = field(default_factory=dict)
     realized_total: float = 0.0
     realized_today: float = 0.0
     fees_paid: float = 0.0
@@ -200,13 +205,23 @@ class PositionBook:
 
         if fill.side == "buy":
             perp = _is_perp(fill.symbol)
+            ct_val = (
+                float(
+                    fill.ct_val
+                    or self.contract_sizes.get(fill.symbol, position.ct_val or 1.0)
+                    or 1.0
+                )
+                if perp else 1.0
+            )
+            if perp:
+                position.ct_val = ct_val
             new_qty = position.qty + qty
             if perp:
                 # Buying back a SHORT realises the difference. Booking that as
                 # zero would make a round-tripped hedge look free. An opening or
                 # adding long costs only its fee.
                 covered = min(qty, max(-position.qty, 0.0))
-                realized = (position.avg_price - price) * covered - fee
+                realized = (position.avg_price - price) * covered * ct_val - fee
                 self.cash += realized
                 if position.qty <= 0 < new_qty:
                     position.avg_price = price
@@ -243,11 +258,21 @@ class PositionBook:
             # every 52 minutes - while the book showed a position that was simply
             # the running sum of the BUY legs.
             perp = _is_perp(fill.symbol)
+            ct_val = (
+                float(
+                    fill.ct_val
+                    or self.contract_sizes.get(fill.symbol, position.ct_val or 1.0)
+                    or 1.0
+                )
+                if perp else 1.0
+            )
+            if perp:
+                position.ct_val = ct_val
             sell_qty = qty if perp else min(qty, position.qty)
             closing = min(sell_qty, max(position.qty, 0.0))
             opening = sell_qty - closing
             notional = sell_qty * price
-            realized = (price - position.avg_price) * closing - fee
+            realized = (price - position.avg_price) * closing * ct_val - fee
             self.cash += realized if perp else notional - fee
             position.qty -= sell_qty
             if opening > 0:
@@ -298,9 +323,17 @@ class PositionBook:
 
     @classmethod
     def replay(
-        cls, fills: Iterable[Fill], base_ccy: str = "USDT", initial_cash: float = 0.0
+        cls,
+        fills: Iterable[Fill],
+        base_ccy: str = "USDT",
+        initial_cash: float = 0.0,
+        contract_sizes: dict[str, float] | None = None,
     ) -> "PositionBook":
-        book = cls(base_ccy=base_ccy, cash=initial_cash)
+        book = cls(
+            base_ccy=base_ccy,
+            cash=initial_cash,
+            contract_sizes=dict(contract_sizes or {}),
+        )
         for fill in fills:
             book.mark(fill.symbol, fill.price)
             book.apply_fill(fill)
@@ -557,6 +590,7 @@ class Ledger:
         run_id: str | None = None,
         venue: str | None = None,
         exclude_tags: tuple[str, ...] = (),
+        contract_sizes: dict[str, float] | None = None,
     ) -> PositionBook:
         """Reproduce local positions from the ledger - used for reconciliation.
 
@@ -564,7 +598,11 @@ class Ledger:
         fills-only replay quietly under-reports the flow the reconciler compares
         against the venue.
         """
-        book = PositionBook(base_ccy=base_ccy, cash=initial_cash)
+        book = PositionBook(
+            base_ccy=base_ccy,
+            cash=initial_cash,
+            contract_sizes=dict(contract_sizes or {}),
+        )
         for event in self.events_for(run_id, venue, exclude_tags):
             if event.get("kind") == "funding":
                 book.apply_funding(float(event.get("amount") or 0.0))

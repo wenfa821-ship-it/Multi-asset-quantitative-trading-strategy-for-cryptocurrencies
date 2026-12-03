@@ -120,6 +120,37 @@ def test_income_from_rates_pays_longs_and_pays_shorts_the_other_way():
     assert series_key("AAA/USDT") is None
 
 
+def test_income_from_rates_uses_contract_size_for_perp_notional():
+    """Ledger perp quantities are contracts, not base coins."""
+    from ta.funding import income_from_rates
+
+    when = 10 * EIGHT
+    series = FundingSeries(symbol="AAA-USDT_USDT")
+    series.add(when, 0.0001)
+    series = series.finalise()
+    got = income_from_rates(
+        {"AAA/USDT:USDT": -1000.0},
+        {"AAA/USDT": 2.0},
+        {"AAA-USDT_USDT": series},
+        when - HOUR,
+        when,
+        contract_sizes={"AAA/USDT:USDT": 0.01},
+    )
+    assert got["total"] == pytest_approx(0.002)        # 1,000 contracts × 0.01 × $2 × 0.01%
+
+
+def test_inferred_contract_sizes_uses_order_base_over_fill_contracts():
+    from ta.funding import inferred_contract_sizes
+
+    rows = [
+        {"kind": "order", "client_order_id": "o1", "symbol": "BNB/USDT:USDT",
+         "qty": 3.78},
+        {"kind": "fill", "client_order_id": "o1", "symbol": "BNB/USDT:USDT",
+         "qty": 378.0},
+    ]
+    assert inferred_contract_sizes(rows) == {"BNB/USDT:USDT": 0.01}
+
+
 def test_declared_counters_are_visible_even_before_they_fire():
     """2026-10-12 巡检踩到的盲区：`Counter` 里没有键的计数器**根本不出现**在 /metrics，
     于是「自进程启动以来为 0」和「指标被改名/删了」长得一模一样（那天清单里

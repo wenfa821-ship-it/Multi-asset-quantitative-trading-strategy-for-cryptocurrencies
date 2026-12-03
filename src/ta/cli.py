@@ -704,6 +704,9 @@ def cmd_screen(args: argparse.Namespace) -> int:
 
 
 def cmd_reconcile(args: argparse.Namespace) -> int:
+    # The manual reconciliation is a live-venue command just like `run`; without
+    # this it builds an unauthenticated client even though `.env` exists.
+    load_env_file(Path(args.config_dir).resolve().parent / ".env")
     config = Config.load(args.config_dir)
     ledger_path = config.data_dir / f"ledger.{args.venue}.jsonl"
     ledger = Ledger(ledger_path, venue=args.venue)
@@ -739,10 +742,38 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
         print(f"venue comparison skipped: {exc}")
         return 0
 
+    # A reset taken mid-ledger must save the cumulative flow it is offsetting.
+    # Otherwise the next reconciliation would add the whole append-only history
+    # to the newly captured venue balance a second time.
+    symbols = {
+        str(event.get("symbol") or "")
+        for event in ledger.events
+        if event.get("kind") == "fill" and ":" in str(event.get("symbol") or "")
+    }
+    contract_sizes = {
+        symbol: float(
+            (((venue.ex.markets or {}).get(symbol) or {}).get("contractSize") or 1.0)
+        )
+        for symbol in symbols
+    }
+    book = ledger.rebuild_book(
+        base_ccy=config.app.base_currency,
+        venue=args.venue,
+        contract_sizes=contract_sizes,
+    )
+
     baseline_path = config.data_dir / f"baseline.{args.venue}.json"
     baseline = load(baseline_path)
     if args.reset_baseline:
-        save(baseline_path, from_account(args.venue, account, note="reset manually"))
+        save(
+            baseline_path,
+            from_account(
+                args.venue,
+                account,
+                note="reset manually",
+                ledger_cash=book.cash,
+            ),
+        )
         print(f"baseline reset   {baseline_path}")
         return 0
 
@@ -750,7 +781,7 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
     if baseline is not None:
         print(
             f"baseline cash    {baseline.cash:,.4f}  (set {baseline.created_at})  "
-            f"expected now {baseline.cash + book.cash:,.4f}"
+            f"expected now {(baseline.cash_bal or baseline.cash) + book.cash - baseline.ledger_cash:,.4f}"
         )
     for symbol, position in sorted(account.positions.items()):
         ours = book.positions.get(symbol)
@@ -762,7 +793,10 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
         )
 
     report = OMS(venue, ledger).reconcile(
-        account, book, cash_baseline=baseline.cash if baseline else None
+        account,
+        book,
+        cash_baseline=(baseline.cash_bal or baseline.cash) if baseline else None,
+        cash_flow_offset=baseline.ledger_cash if baseline else 0.0,
     )
     print(f"reconciled       {report.ok}")
     for diff in report.diffs:

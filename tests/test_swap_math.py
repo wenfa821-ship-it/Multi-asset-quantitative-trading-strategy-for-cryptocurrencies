@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from ta.execution.sizing import book_impact_bps, max_qty_within_impact
 from ta.venues.swap_math import (
     ContractSpec,
     SwapMathError,
@@ -85,3 +86,28 @@ def test_float_dust_does_not_leak_into_sizes():
     s = spec(lot=0.1, minimum=0.1)
     assert base_to_contracts(s, 0.3) == pytest.approx(0.3)
     assert base_to_contracts(s, 29.999) == pytest.approx(29.9)
+
+
+def test_staged_exit_finds_the_safe_part_of_a_thin_sell_book():
+    levels = [(99.0, 10.0), (98.0, 10.0)]
+
+    assert max_qty_within_impact(
+        levels, 100.0, "sell", 125.0, max_qty=100.0
+    ) == pytest.approx(13.3333333333)
+    assert max_qty_within_impact(
+        levels, 100.0, "sell", 125.0, max_qty=5.0
+    ) == pytest.approx(5.0)
+
+
+def test_staged_exit_returns_zero_when_no_visible_level_is_safe():
+    assert max_qty_within_impact(
+        [(90.0, 10.0)], 100.0, "sell", 100.0, max_qty=10.0
+    ) == 0.0
+
+
+def test_visible_depth_sum_is_not_rejected_by_float_addition_noise():
+    levels = [(99.0, 0.1), (98.0, 0.2)]
+    qty = max_qty_within_impact(levels, 100.0, "sell", 10_000.0, max_qty=1.0)
+
+    assert qty == pytest.approx(0.3)
+    assert book_impact_bps(levels, qty, 100.0, "sell") is not None

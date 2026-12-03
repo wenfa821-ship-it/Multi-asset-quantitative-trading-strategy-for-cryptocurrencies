@@ -23,6 +23,7 @@ from typing import Any
 
 from .baseline import VenueBaseline, load_or_create
 from .config import Config, load_reserved_inventory
+from .execution.carry_cooldown import CarryGuardCooldownStore
 from .execution.oms import OMS
 from .execution.sizing import (
     carry_pair_qty,
@@ -238,6 +239,9 @@ class TradingRunner:
         # to sell the spot half alone) and those positions could only be closed by
         # hand. Restarts are routine here, so the state has to survive them.
         self._carry_state_path = config.path("data/carry/pairs.json")
+        self._carry_cooldowns = CarryGuardCooldownStore(
+            config.path("data/carry/loss_guard_cooldowns.json")
+        )
         self.equity_start: float | None = None
         self.equity_peak = 0.0
         self.day_start_equity = 0.0
@@ -254,6 +258,7 @@ class TradingRunner:
         self._last_account: AccountState | None = None
         self._last_raw_cash: float | None = None
         self._spread_cache: dict[str, tuple[int, float | None]] = {}
+        self._contract_size_cache: dict[str, float] = {}
         self._reserved_cache: set[str] | None = None
         # Symbols whose reserved amount is currently WITHIN its declared cap. Set by
         # `_managed_account`; read by the two reconciliation calls, which ignore those
@@ -285,6 +290,17 @@ class TradingRunner:
         # A restart must not forget which pairs are open (see _load_carry_pairs).
         if self.hedge_oms is not None:
             self._load_carry_pairs()
+            self._carry_cooldowns.load(int(self._now_ms()))
+            active = {
+                symbol: until
+                for symbol in self.symbols
+                if (until := self._carry_cooldowns.active_until(symbol, int(self._now_ms())))
+            }
+            if active:
+                self.log.info(
+                    "restored carry loss-guard cooldowns",
+                    extra={"extra_fields": {"cooldowns": active}},
+                )
 
     # ---- construction ------------------------------------------------------
     @classmethod
@@ -520,6 +536,12 @@ class TradingRunner:
                 symbol: {
                     "pair_id": getattr(pair, "pair_id", ""),
                     "base_qty": float(getattr(pair, "base_qty", 0.0) or 0.0),
+                    "spot_entry": float(getattr(pair, "spot_entry", 0.0) or 0.0),
+                    "perp_entry": float(getattr(pair, "perp_entry", 0.0) or 0.0),
+                    "opened_ts": int(getattr(pair, "opened_ts", 0) or 0),
+                    "guard_high_water_bps": float(
+                        getattr(pair, "guard_high_water_bps", 0.0) or 0.0
+                    ),
                 }
                 for symbol, pair in self._carry_pairs.items()
             }
@@ -550,21 +572,105 @@ class TradingRunner:
             qty = float((row or {}).get("base_qty") or 0.0)
             if qty <= 0:
                 continue
+            pair_id = str((row or {}).get("pair_id") or "restored")
+            spot_entry = float((row or {}).get("spot_entry") or 0.0)
+            perp_entry = float((row or {}).get("perp_entry") or 0.0)
+            opened_ts = int((row or {}).get("opened_ts") or 0)
+            if spot_entry <= 0 or perp_entry <= 0:
+                recovered = self._recover_carry_pair_entries(pair_id, symbol)
+                spot_entry = spot_entry or recovered["spot_entry"]
+                perp_entry = perp_entry or recovered["perp_entry"]
+                opened_ts = opened_ts or recovered["opened_ts"]
+            order_ids = f"{pair_id}-spot", f"{pair_id}-perp"
             self._carry_pairs[symbol] = PairLegs(
-                pair_id=str((row or {}).get("pair_id") or "restored"),
+                pair_id=pair_id,
                 symbol=symbol,
                 base_qty=qty,
-                spot_order=Order(f"{symbol}-spot", symbol, "buy", qty,
-                                 status="filled", filled_qty=qty),
-                perp_order=Order(f"{symbol}-perp", f"{symbol}:USDT", "sell", qty,
-                                 status="filled", filled_qty=qty),
+                spot_order=Order(
+                    order_ids[0],
+                    symbol,
+                    "buy",
+                    qty,
+                    status="filled",
+                    filled_qty=qty,
+                    avg_price=spot_entry,
+                ),
+                perp_order=Order(
+                    order_ids[1],
+                    f"{symbol}:USDT",
+                    "sell",
+                    qty,
+                    status="filled",
+                    filled_qty=qty,
+                    avg_price=perp_entry,
+                ),
                 contract_ct_val=1.0,
+                spot_entry=spot_entry,
+                perp_entry=perp_entry,
+                opened_ts=opened_ts,
+                guard_high_water_bps=float(
+                    (row or {}).get("guard_high_water_bps") or 0.0
+                ),
             )
+            if spot_entry <= 0 or perp_entry <= 0:
+                self.log.warning(
+                    "carry pair guard disabled for pair without entry prices",
+                    extra={"extra_fields": {"symbol": symbol, "pair_id": pair_id}},
+                )
         if self._carry_pairs:
             self.log.info(
                 "restored carry pair state",
-                extra={"extra_fields": {"pairs": sorted(self._carry_pairs)}},
+                extra={"extra_fields": {
+                    "pairs": sorted(self._carry_pairs),
+                    "guard_ready": sorted(
+                        symbol
+                        for symbol, pair in self._carry_pairs.items()
+                        if getattr(pair, "spot_entry", 0.0) > 0
+                        and getattr(pair, "perp_entry", 0.0) > 0
+                    ),
+                }},
             )
+
+    def _recover_carry_pair_entries(self, pair_id: str, symbol: str) -> dict:
+        """Recover entry prices for pre-2026-11-10 pair state from the ledger.
+
+        The first persisted pair format stored only pair id and size. Opening
+        fills already exist in the append-only ledger, so adding the new guard
+        must not require every existing pair to be closed and reopened.
+        """
+        spot_ids = {f"{pair_id}s", f"{pair_id}m"}
+        perp_ids = {f"{pair_id}p"}
+        qty = {"spot": 0.0, "perp": 0.0}
+        notional = {"spot": 0.0, "perp": 0.0}
+        first_ts = 0
+        for event in getattr(self.ledger, "events", []):
+            if event.get("kind") != "fill":
+                continue
+            client_id = str(event.get("client_order_id") or "")
+            leg = (
+                "spot" if client_id in spot_ids
+                else "perp" if client_id in perp_ids
+                else ""
+            )
+            if not leg:
+                continue
+            try:
+                fill_qty = float(event.get("qty") or 0.0)
+                fill_price = float(event.get("price") or 0.0)
+                fill_ts = int(event.get("ts") or 0)
+            except (TypeError, ValueError):
+                continue
+            if fill_qty <= 0 or fill_price <= 0:
+                continue
+            qty[leg] += fill_qty
+            notional[leg] += fill_qty * fill_price
+            if fill_ts > 0 and (first_ts == 0 or fill_ts < first_ts):
+                first_ts = fill_ts
+        return {
+            "spot_entry": notional["spot"] / qty["spot"] if qty["spot"] > 0 else 0.0,
+            "perp_entry": notional["perp"] / qty["perp"] if qty["perp"] > 0 else 0.0,
+            "opened_ts": first_ts,
+        }
 
     # ---- main loop ---------------------------------------------------------
     def run(self) -> RunReport:
@@ -679,8 +785,16 @@ class TradingRunner:
 
         self._last_raw_cash = raw_account.cash
         if self.baseline is None and self.baseline_path is not None:
+            baseline_book = self.ledger.rebuild_book(
+                base_ccy=self.config.app.base_currency,
+                venue=self.ledger.venue,
+                contract_sizes=self._ledger_contract_sizes(),
+            )
             self.baseline, created = load_or_create(
-                self.baseline_path, self.venue.name, raw_account
+                self.baseline_path,
+                self.venue.name,
+                raw_account,
+                ledger_cash=baseline_book.cash,
             )
             if created:
                 self.log.info(
@@ -720,6 +834,7 @@ class TradingRunner:
 
         self._adopt_positions(account, marks)
         self._manage_exits(account, marks)
+        self._check_carry_pair_guard(account, marks)
         self._check_carry_rotation(account, marks)
 
         for strategy in self.strategies:
@@ -841,6 +956,7 @@ class TradingRunner:
             base_ccy=self.config.app.base_currency,
             venue=self.ledger.venue,
             exclude_tags=adopted_tags,
+            contract_sizes=self._ledger_contract_sizes(),
         )
         # The ledger stores a swap position in CONTRACTS (张), so its P&L is
         # (mark - avg) * qty * ctVal. Without the contract size the book understates
@@ -1019,6 +1135,21 @@ class TradingRunner:
         if mark <= 0:
             return False
 
+        if signal.tag == "carry" and not signal.exit:
+            now = int(self._now_ms())
+            cooldown_until = self._carry_cooldowns.active_until(signal.symbol, now)
+            if cooldown_until > now:
+                self.metrics.inc("ta_carry_cooldown_blocked_total")
+                self.log.warning(
+                    "carry entry blocked by loss-guard cooldown",
+                    extra={"extra_fields": {
+                        "symbol": signal.symbol,
+                        "cooldown_until_ts": cooldown_until,
+                        "remaining_minutes": round((cooldown_until - now) / 60_000.0, 1),
+                    }},
+                )
+                return False
+
         atr_period = int(strategy.param("atr_period", 14))
         atr_value = atr(bars, atr_period) or 0.0
         stop = signal.stop_price
@@ -1043,33 +1174,8 @@ class TradingRunner:
                 self.metrics.inc("ta_carry_orphan_exits_total")
                 return False
             if signal.tag.startswith("carry"):
-                from .execution.paired import PairedExecutor, PairExecutionError
-
-                if self.hedge_oms is None:
-                    return False
-                # A FRESH executor is built per call, so its internal counter
-                # restarts at 1 - without a real stamp every pair after the first
-                # reuses the same client order id and the OMS's duplicate guard
-                # rejects it. Measured: 1 pair opened, then 12 consecutive
-                # "rejected: duplicate_client_order_id".
-                executor = PairedExecutor(
-                    self.oms, self.hedge_oms, stamp=lambda: int(self._now_ms())
-                )
                 pair = self._carry_pairs[signal.symbol]
-                try:
-                    executor.close_pair(pair)
-                except PairExecutionError as exc:
-                    self.log.error(
-                        "carry close failed",
-                        extra={"extra_fields": {"symbol": signal.symbol, "error": str(exc)}},
-                    )
-                    self.metrics.inc("ta_carry_pair_failed_total")
-                    return False
-                self._carry_pairs.pop(signal.symbol, None)
-                self._save_carry_pairs()
-                self.exits.pop(signal.symbol, None)
-                self.metrics.inc("ta_carry_pairs_closed_total")
-                return True
+                return self._close_carry_pair(signal.symbol, pair)
             request = OrderRequest(
                 client_order_id=OMS.new_client_order_id(signal.symbol, f"x{strategy.name}"),
                 symbol=signal.symbol,
@@ -1239,6 +1345,7 @@ class TradingRunner:
                     signal.symbol,
                     qty,
                     tag="carry",
+                    spot_price=mark,
                     passive_price=passive,
                     passive_wait_seconds=float(strategy.param("passive_wait_seconds", 6.0)),
                 )
@@ -1298,8 +1405,18 @@ class TradingRunner:
             except (TypeError, ValueError):
                 size = 0.0
             if size > 0:
+                self._contract_size_cache[symbol] = size
                 return size
-        return 1.0
+        return self._contract_size_cache.get(symbol, 1.0)
+
+    def _ledger_contract_sizes(self) -> dict[str, float]:
+        """Contract values needed to replay swap realised PnL and cash correctly."""
+        symbols = {
+            str(event.get("symbol") or "")
+            for event in self.ledger.events
+            if event.get("kind") == "fill" and ":" in str(event.get("symbol") or "")
+        }
+        return {symbol: self._contract_size(symbol) for symbol in sorted(symbols)}
 
     def _passive_entry_price(self, strategy: Strategy, symbol: str) -> float | None:
         """The maker price to rest the carry spot leg on, or None to buy at market.
@@ -1498,6 +1615,191 @@ class TradingRunner:
                 }},
             )
 
+    def _close_carry_pair(
+        self,
+        symbol: str,
+        pair: Any,
+        *,
+        tag: str = "carry-exit",
+    ) -> bool:
+        """Close both legs through one consistent path and update pair state."""
+        if self.hedge_oms is None:
+            return False
+        from .execution.paired import PairedExecutor, PairExecutionError
+
+        # A fresh executor is built per action, so the timestamp must ensure its
+        # local counter cannot recreate a client order id already used.
+        executor = PairedExecutor(
+            self.oms, self.hedge_oms, stamp=lambda: int(self._now_ms())
+        )
+        try:
+            executor.close_pair(pair, tag=tag)
+        except PairExecutionError as exc:
+            self.log.error(
+                "carry close failed",
+                extra={"extra_fields": {"symbol": symbol, "error": str(exc), "tag": tag}},
+            )
+            self.metrics.inc("ta_carry_pair_failed_total")
+            return False
+        self._carry_pairs.pop(symbol, None)
+        self._save_carry_pairs()
+        self.exits.pop(symbol, None)
+        self.metrics.inc("ta_carry_pairs_closed_total")
+        if getattr(executor, "last_close_was_dust", False):
+            self.metrics.inc("ta_carry_pair_dust_closed_total")
+            self.log.info(
+                "carry pair settled as dust",
+                extra={"extra_fields": {"symbol": symbol, "tag": tag}},
+            )
+        return True
+
+    def _check_carry_pair_guard(
+        self,
+        account: AccountState,
+        marks: dict[str, float],
+    ) -> None:
+        """Apply pair-level profit lock / loss guard to matched carry pairs.
+
+        The leg ROI shown by a venue is not actionable for a delta-neutral pair:
+        a 90% short-leg gain can coexist with a nearly offsetting spot loss. The
+        guard therefore marks BOTH legs and only acts through `close_pair`, which
+        buys back the perp with `reduce_only` before selling spot.
+        """
+        if not self._carry_pairs:
+            return
+        params = self.config.strategy("carry_funding").params
+        from .execution.pair_guard import (
+            PairGuardPolicy,
+            evaluate_pair_guard,
+            mark_pair,
+        )
+        from .execution.paired import PairedExecutor, perp_symbol
+
+        # State can outlive the tradable quantity by many restarts. Settle those
+        # terminal-dust pairs before the guard policy, otherwise a disabled or
+        # not-yet-triggered guard keeps stale slots occupied forever.
+        if getattr(self, "oms", None) is not None and self.hedge_oms is not None:
+            dust_executor = PairedExecutor(
+                self.oms,
+                self.hedge_oms,
+                stamp=lambda: int(self._now_ms()),
+            )
+            removed = False
+            for symbol, pair in list(self._carry_pairs.items()):
+                if not dust_executor.is_terminal_dust(pair):
+                    continue
+                self._carry_pairs.pop(symbol, None)
+                self.exits.pop(symbol, None)
+                removed = True
+                self.metrics.inc("ta_carry_pair_dust_closed_total")
+                self.log.info(
+                    "carry pair settled as dust",
+                    extra={"extra_fields": {"symbol": symbol, "tag": "dust-precheck"}},
+                )
+            if removed:
+                self._save_carry_pairs()
+
+        policy = PairGuardPolicy.from_params(params)
+        if not policy.enabled:
+            return
+
+        perp_symbols = [perp_symbol(symbol) for symbol in self._carry_pairs]
+        perp_marks: dict[str, float] = {}
+        refresh = getattr(self.hedge_venue, "refresh_marks", None)
+        if callable(refresh):
+            try:
+                perp_marks.update(refresh(perp_symbols) or {})
+            except Exception as exc:  # noqa: BLE001 - missing mark means "hold"
+                self.log.warning(
+                    "carry pair guard could not refresh perp marks",
+                    extra={"extra_fields": {"error": f"{type(exc).__name__}: {exc}"}},
+                )
+
+        # The swap account already carries OKX's markPrice in Position.avg_price.
+        # Use it as a no-extra-request fallback when batch ticker refresh fails.
+        for symbol in perp_symbols:
+            if perp_marks.get(symbol, 0.0) > 0:
+                continue
+            position = account.positions.get(symbol)
+            mark = float(getattr(position, "avg_price", 0.0) or 0.0)
+            if mark > 0:
+                perp_marks[symbol] = mark
+
+        state_changed = False
+        now = int(self._now_ms())
+        for symbol, pair in list(self._carry_pairs.items()):
+            spot_mark = float(marks.get(symbol) or 0.0)
+            perp_mark = float(perp_marks.get(perp_symbol(symbol)) or 0.0)
+            if spot_mark <= 0 or perp_mark <= 0:
+                self.metrics.inc("ta_carry_guard_mark_missing_total")
+                continue
+            matched_qty = min(
+                float(getattr(pair, "spot_filled", 0.0) or getattr(pair, "base_qty", 0.0)),
+                float(getattr(pair, "perp_filled", 0.0) or getattr(pair, "base_qty", 0.0)),
+            )
+            marked = mark_pair(
+                matched_qty,
+                float(getattr(pair, "spot_entry", 0.0) or 0.0),
+                float(getattr(pair, "perp_entry", 0.0) or 0.0),
+                spot_mark,
+                perp_mark,
+            )
+            decision = evaluate_pair_guard(
+                marked,
+                policy,
+                opened_ts_ms=int(getattr(pair, "opened_ts", 0) or 0),
+                now_ts_ms=now,
+                high_water_bps=float(
+                    getattr(pair, "guard_high_water_bps", 0.0) or 0.0
+                ),
+            )
+            if decision.high_water_bps > float(
+                getattr(pair, "guard_high_water_bps", 0.0) or 0.0
+            ):
+                setattr(pair, "guard_high_water_bps", decision.high_water_bps)
+                state_changed = True
+            if not decision.should_close:
+                continue
+
+            if state_changed:
+                self._save_carry_pairs()
+                state_changed = False
+            tag = f"carry-{decision.action}"
+            if not self._close_carry_pair(symbol, pair, tag=tag):
+                continue
+            cooldown_until = None
+            if decision.action == "loss_guard":
+                try:
+                    cooldown_until = self._carry_cooldowns.record_loss_guard(symbol, now)
+                except OSError as exc:
+                    # Keep the in-memory block active even if durable state fails;
+                    # losing cooldown state after a restart is visible in the log.
+                    cooldown_until = now + self._carry_cooldowns.duration_ms
+                    self.log.warning(
+                        "could not persist carry loss-guard cooldown",
+                        extra={"extra_fields": {
+                            "symbol": symbol,
+                            "error": f"{type(exc).__name__}: {exc}",
+                        }},
+                    )
+            fields = {
+                "symbol": symbol,
+                "reason": decision.reason,
+                "net_bps": round(marked.net_bps, 4) if marked else None,
+                "high_water_bps": round(decision.high_water_bps, 4),
+                "net_pnl": round(marked.net_pnl, 4) if marked else None,
+                "spot_pnl": round(marked.spot_pnl, 4) if marked else None,
+                "perp_pnl": round(marked.perp_pnl, 4) if marked else None,
+                "spot_mark": round(spot_mark, 10),
+                "perp_mark": round(perp_mark, 10),
+            }
+            if cooldown_until is not None:
+                fields["cooldown_until_ts"] = cooldown_until
+            self.ledger.record_risk("carry pair guard exit", **fields)
+            self._alert("warning", "carry pair guard exit", **fields)
+        if state_changed:
+            self._save_carry_pairs()
+
     def _check_carry_rotation(self, account: AccountState, marks: dict[str, float]) -> None:
         """Run the 1.2 rotation rule and, when it fires, close the pair HERE.
 
@@ -1557,19 +1859,12 @@ class TradingRunner:
             self._alert("warning", "carry rotation refused", **fields)
             return
         pair = self._carry_pairs[symbol]
-        try:
-            # Same construction the carry exit path uses (line ~971): the runner has
-            # no long-lived executor, it builds one per action.
-            from .execution.paired import PairedExecutor
-
-            PairedExecutor(self.oms, self.hedge_oms, stamp=lambda: int(self._now_ms())).close_pair(pair)
-        except Exception as exc:  # noqa: BLE001 - a failed close must not kill the tick
-            self.log.error("carry rotation close failed",
-                           extra={"extra_fields": {"symbol": symbol, "error": str(exc)}})
+        if not self._close_carry_pair(symbol, pair, tag="carry-rotation"):
+            self.log.error(
+                "carry rotation close failed",
+                extra={"extra_fields": {"symbol": symbol}},
+            )
             return
-        self._carry_pairs.pop(symbol, None)
-        self._save_carry_pairs()
-        self.exits.pop(symbol, None)
         self._note_rotation()
         self._alert("info", "carry pair rotated out (close-only)",
                     symbol=symbol, candidate=plan["rotation"].get("to"),
@@ -1866,7 +2161,9 @@ class TradingRunner:
             # 「现金残余」，看门狗只好在 info/warn 之间来回翻。对账前先回读，让两边看同一份账。
             self.ledger.reload()
             local_book = self.ledger.rebuild_book(
-                base_ccy=self.config.app.base_currency, venue=self.ledger.venue
+                base_ccy=self.config.app.base_currency,
+                venue=self.ledger.venue,
+                contract_sizes=self._ledger_contract_sizes(),
             )
             report = self.oms.reconcile(
                 raw,
@@ -1878,6 +2175,7 @@ class TradingRunner:
                 cash_baseline=(
                     (self.baseline.cash_bal or self.baseline.cash) if self.baseline else None
                 ),
+                cash_flow_offset=self.baseline.ledger_cash if self.baseline else 0.0,
             )
         except Exception as exc:  # noqa: BLE001 - never let the watchdog kill the loop
             self.metrics.inc("ta_reconcile_skipped_total")
@@ -1932,13 +2230,16 @@ class TradingRunner:
         try:
             self.ledger.reload()          # 关机路径同样要看见别的进程写的行（见 check_reconciliation）
             local_book = self.ledger.rebuild_book(
-                base_ccy=self.config.app.base_currency, venue=self.ledger.venue
+                base_ccy=self.config.app.base_currency,
+                venue=self.ledger.venue,
+                contract_sizes=self._ledger_contract_sizes(),
             )
             reconciliation = self.oms.reconcile(
                 account,
                 local_book,
                 ignore_positions=self._reserved_active,
                 cash_baseline=self.baseline.cash if self.baseline else None,
+                cash_flow_offset=self.baseline.ledger_cash if self.baseline else 0.0,
             )
         except Exception as exc:  # noqa: BLE001
             self.log.warning(

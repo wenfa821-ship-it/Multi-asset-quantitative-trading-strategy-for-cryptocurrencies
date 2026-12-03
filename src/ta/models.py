@@ -60,8 +60,15 @@ class OrderRequest:
     # passively: measured 2026-10-09, market entries paid 12-73 bps round trip and
     # the worst single leg 133 bps, against ~2 bps/day of funding.
     post_only: bool = False
+    # Immediate-or-cancel limit. Used by staged exits so the allowed slippage is
+    # fixed by OUR book calculation instead of OKX's market-order price guard.
+    ioc: bool = False
     stop_price: float | None = None
     take_profit: float | None = None
+    # Explicit position side for venues with hedge-mode books. This must travel
+    # with the order: relying on mutable venue.default_pos_side breaks when the
+    # venue is wrapped (for example ResilientVenue around CcxtVenue).
+    position_side: Literal["long", "short", "net"] | None = None
     tag: str = ""
 
     def dict(self) -> dict[str, Any]:
@@ -111,6 +118,10 @@ class Fill:
     fee_ccy: str = "USDT"
     ts: int = 0
     tag: str = ""
+    # Fill.qty uses the venue's reported unit (contracts for swaps). This is
+    # the base-currency value of one contract, needed to convert price changes
+    # into realised quote-currency cash.
+    ct_val: float = 0.0
 
     @property
     def notional(self) -> float:

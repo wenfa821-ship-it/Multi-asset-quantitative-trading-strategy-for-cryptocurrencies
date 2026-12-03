@@ -217,9 +217,13 @@ SCRIPT_STEPS: tuple[tuple[str, list[str]], ...] = (
     # 五条合计约 5 分钟），注释此前写的「~25s」是补深前的旧数 —— 那时 15m 只有约 2,200 根，
     # 现在是 17,292 根。它也是整轮里最重的一步：21:10 那轮全程 **32 分 47 秒**。
     ("live_readiness.py", ["--write", "--backtest"]),
-    # Convert the fresh walk-forward report into the production strategy policy.
-    # The runner and dashboard import the same pure function, so the written
-    # report and enforcement cannot drift into two interpretations of gate 1.
+    # Full-history strategy attribution. Daily reviews answer "what happened
+    # yesterday"; this report keeps the launch-to-date total, funding/trading
+    # split and phase evolution from drifting between one-off analyses.
+    ("strategy_retrospective.py", ["--write"]),
+    # Convert the fresh walk-forward report and live attribution into the
+    # production strategy policy. The runner and dashboard import the same pure
+    # function, so written evidence and enforcement cannot drift.
     ("strategy_admission.py", ["--write"]),
     # Read-only leg budget: used/limit, slot pressure, 24h block reasons and the
     # concrete release condition. This changes no risk threshold.

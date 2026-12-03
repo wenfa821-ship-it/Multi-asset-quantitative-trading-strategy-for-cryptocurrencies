@@ -1668,7 +1668,8 @@ function renderOverviewAllocation(oc, summary) {
   oc = oc || {};
   summary = summary || {};
   const colors = {
-    cash:'#58d9c1', spot:'#65a7ff', perp_long:'#52d68c', perp_short:'#f1bc63',
+    cash:'#58d9c1', spot:'#65a7ff', spot_dust:'#718096',
+    perp_long:'#52d68c', perp_short:'#f1bc63',
     tradfi:'#b89cff', options:'#ff9b71', newcoin:'#ffd66e'
   };
   const rows = [
@@ -1717,8 +1718,8 @@ function renderOrderCenter(oc, rows) {
       <small>名义 ${money(group.notional || 0)}${group.key.startsWith('perp_') ? ' · ' + esc(oc.position_mode_label || '模式未知') : ''}</small>
     </div>`).join('');
   $('#order-summary').innerHTML = `
-    <div class="pulse-item"><span>持仓（现货 / 合约）</span>
-      <strong>${s.spot_positions ?? 0} / ${s.contract_positions ?? 0}</strong></div>
+    <div class="pulse-item"><span>持仓（现货 + 灰尘 / 合约）</span>
+      <strong>${s.spot_positions ?? 0} + ${s.spot_dust_positions ?? 0} / ${s.contract_positions ?? 0}</strong></div>
     <div class="pulse-item"><span>排队信号</span><strong>${s.queued_signals ?? 0}</strong></div>
     <div class="pulse-item"><span>24h 拦截 / 未成交</span><strong>${s.blocked_24h ?? 0} / ${s.pending_orders ?? 0}</strong></div>
     <div class="pulse-item"><span>已平仓 ${s.closed_trades ?? 0} 笔 · 净额</span>
@@ -1731,13 +1732,20 @@ function renderOrderCenter(oc, rows) {
   const groupLabels = Object.fromEntries(
     (oc.position_groups || []).map(group => [group.key, group.label]));
   const classOrder = {
-    spot: 0, perp_long: 1, perp_short: 2, tradfi: 3, options: 4, newcoin: 5
+    spot: 0, spot_dust: 1, perp_long: 2, perp_short: 3, tradfi: 4, options: 5, newcoin: 6
   };
   const currentRows = [
     ...(oc.positions || []).map(row => ({
       ...row,
       assetClass: row.asset_class || 'spot',
       direction: '持有',
+      unrealizedPnl: null,
+      contracts: null,
+    })),
+    ...(oc.dust_positions || []).map(row => ({
+      ...row,
+      assetClass: 'spot_dust',
+      direction: '灰尘',
       unrealizedPnl: null,
       contracts: null,
     })),

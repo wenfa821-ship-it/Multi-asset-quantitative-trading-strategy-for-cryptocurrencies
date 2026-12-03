@@ -476,6 +476,39 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(book.positions["BTC/USDT"].qty, 0.0)
         self.assertEqual(book.cash, 1_000.0)
 
+    def test_fill_ct_val_survives_ledger_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Ledger(Path(tmp) / "ledger.jsonl", venue="okx_demo")
+            ledger.record_fill(
+                Fill("open", "ACT/USDT:USDT", "sell", 10.0, 1.0, ct_val=10.0, ts=1)
+            )
+            ledger.record_fill(
+                Fill("close", "ACT/USDT:USDT", "buy", 10.0, 0.9, ct_val=10.0, ts=2)
+            )
+            book = ledger.rebuild_book(venue="okx_demo")
+
+        self.assertAlmostEqual(book.cash, 10.0)
+        self.assertAlmostEqual(book.realized_total, 10.0)
+        self.assertEqual(book.positions["ACT/USDT:USDT"].ct_val, 10.0)
+
+    def test_legacy_swap_fills_can_use_supplied_contract_sizes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Ledger(Path(tmp) / "ledger.jsonl", venue="okx_demo")
+            ledger.record(
+                "fill", client_order_id="open", symbol="ACT/USDT:USDT",
+                side="sell", qty=10.0, price=1.0, fee=0.0, ts=1,
+            )
+            ledger.record(
+                "fill", client_order_id="close", symbol="ACT/USDT:USDT",
+                side="buy", qty=10.0, price=0.9, fee=0.0, ts=2,
+            )
+            book = ledger.rebuild_book(
+                venue="okx_demo", contract_sizes={"ACT/USDT:USDT": 10.0}
+            )
+
+        self.assertAlmostEqual(book.cash, 10.0)
+        self.assertAlmostEqual(book.realized_total, 10.0)
+
     def test_history_is_reloaded_on_restart(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "ledger.jsonl"
@@ -936,6 +969,20 @@ class _FlakyVenue:
 
 
 class ResilienceTests(unittest.TestCase):
+    def test_market_specific_limits_and_spread_pass_through_the_wrapper(self) -> None:
+        from types import SimpleNamespace
+
+        inner = SimpleNamespace(
+            name="okx_demo",
+            simulated=False,
+            min_qty=lambda symbol: 0.1,
+            spread_bps=lambda symbol: 7.5,
+        )
+        venue = ResilientVenue(inner)  # type: ignore[arg-type]
+
+        self.assertEqual(venue.min_qty("AUCTION/USDT"), 0.1)
+        self.assertEqual(venue.spread_bps("AUCTION/USDT"), 7.5)
+
     def test_retry_call_succeeds_after_transient_failures(self) -> None:
         attempts = {"n": 0}
 
@@ -2327,6 +2374,10 @@ class DashboardTests(unittest.TestCase):
                     {"symbol": "BTC/USDT", "qty": 0.5, "price": 100.0, "notional": 50.0}
                 ],
                 "positions": {"BTC/USDT": 0.5},
+                "dust_details": [
+                    {"symbol": "AUCTION/USDT", "qty": 0.06626,
+                     "price": 2.5, "notional": 0.16565}
+                ],
             }
             swap = {
                 "available": True,
@@ -2350,8 +2401,10 @@ class DashboardTests(unittest.TestCase):
                 center = data.order_center()
 
         self.assertEqual(center["summary"]["spot_positions"], 1)
+        self.assertEqual(center["summary"]["spot_dust_positions"], 1)
         self.assertEqual(center["summary"]["contract_positions"], 1)
         self.assertEqual(center["summary"]["positions"], 2)
+        self.assertEqual(center["dust_positions"][0]["status"], "灰尘")
         self.assertEqual(center["summary"]["queued_signals"], 1)
         self.assertEqual(center["summary"]["pending_orders"], 1)
         self.assertEqual(center["summary"]["closed_trades"], 1)
@@ -2361,9 +2414,10 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(center["contract_positions"][0]["unrealized_pnl"], 200.0)
         groups = {row["key"]: row for row in center["position_groups"]}
         self.assertEqual(set(groups), {
-            "spot", "perp_long", "perp_short", "tradfi", "options", "newcoin"
+            "spot", "spot_dust", "perp_long", "perp_short", "tradfi", "options", "newcoin"
         })
         self.assertEqual(groups["spot"]["count"], 1)
+        self.assertEqual(groups["spot_dust"]["count"], 1)
         self.assertEqual(groups["perp_short"]["count"], 1)
         self.assertEqual(groups["tradfi"]["count"], 0)
         self.assertEqual(groups["options"]["count"], 0)
@@ -2372,6 +2426,54 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(center["queued"][0]["price"], 2_500.0)
         self.assertEqual(center["queued"][0]["price_source"], "ledger_mark")
         self.assertEqual(center["closed"][0]["symbol"], "BTC/USDT")
+
+    def test_order_center_uses_the_venue_open_order_list_for_pending_status(self) -> None:
+        import json as _json
+        import time as _time
+
+        from ta.dashboard import DashboardData
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "project"
+            (work / "config").mkdir(parents=True)
+            (work / "data").mkdir(parents=True)
+            for toml in CONFIG_DIR.glob("*.toml"):
+                shutil.copy(toml, work / "config" / toml.name)
+            now = int(_time.time() * 1000)
+            rows = [{
+                "ts": now - 100,
+                "kind": "order",
+                "client_order_id": "open-1",
+                "symbol": "SOL/USDT",
+                "side": "buy",
+                "qty": 3.0,
+                "price": 10.0,
+                "status": "open",
+                "tag": "carry",
+            }]
+            (work / "data" / "ledger.okx_demo.jsonl").write_text(
+                "\n".join(_json.dumps(row) for row in rows) + "\n", encoding="utf-8"
+            )
+            data = DashboardData(work / "config")
+            live = {
+                "available": True,
+                "position_details": [],
+                "open_orders_available": True,
+                "open_order_ids": [],
+            }
+            swap = {
+                "available": True,
+                "positions": [],
+                "open_orders_available": True,
+                "open_order_ids": [],
+            }
+
+            cancelled = data.order_center(live=live, swap=swap)
+            self.assertEqual(cancelled["summary"]["pending_orders"], 0)
+
+            live["open_order_ids"] = ["open-1"]
+            still_open = data.order_center(live=live, swap=swap)
+            self.assertEqual(still_open["summary"]["pending_orders"], 1)
 
     def test_asset_pnl_separates_spot_perp_and_paper_newcoin(self) -> None:
         import json as _json
@@ -2452,11 +2554,22 @@ class HistoryPagingTests(unittest.TestCase):
 class StrategyAdmissionPolicyTests(unittest.TestCase):
     """Negative out-of-sample strategies must not receive production capital."""
 
-    def _policy(self, path: Path, *, now_ms: int | None = None):
+    def _policy(
+        self,
+        path: Path,
+        *,
+        retrospective_path: Path | None = None,
+        now_ms: int | None = None,
+    ):
         from ta.strategy_policy import strategy_admission
 
         config = Config.load(PROJECT / "config")
-        return strategy_admission(config, edge_path=path, now_ms=now_ms)
+        return strategy_admission(
+            config,
+            edge_path=path,
+            retrospective_path=retrospective_path,
+            now_ms=now_ms,
+        )
 
     def test_bad_enough_sample_is_quarantined_and_thin_sample_collects(self) -> None:
         now_ms = 1_793_478_400_000
@@ -2508,6 +2621,49 @@ class StrategyAdmissionPolicyTests(unittest.TestCase):
             out = self._policy(path, now_ms=now_ms)
         self.assertTrue(out["evidence_stale"])
         self.assertIn("trend_breakout", out["quarantined"])
+
+    def test_negative_live_ledger_quarantines_a_collecting_strategy(self) -> None:
+        now_ms = 1_793_564_800_000
+        with tempfile.TemporaryDirectory() as tmp:
+            edge = Path(tmp) / "edge.json"
+            edge.write_text(
+                json.dumps(
+                    {
+                        "generated_at": "2026-11-01T00:00:00+00:00",
+                        "rows": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            retrospective = Path(tmp) / "retrospective.json"
+            retrospective.write_text(
+                json.dumps(
+                    {
+                        "attribution": {
+                            "rows": [
+                                {
+                                    "strategy": "new_listing_breakout",
+                                    "closed_trades": 30,
+                                    "total": -42.5,
+                                }
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out = self._policy(
+                edge,
+                retrospective_path=retrospective,
+                now_ms=now_ms,
+            )
+
+        row = next(
+            item for item in out["decisions"] if item["strategy"] == "new_listing_breakout"
+        )
+        self.assertEqual(row["state"], "quarantined")
+        self.assertFalse(row["admitted"])
+        self.assertIn("live ledger", row["reason"])
 
 
 class RiskBudgetReportTests(unittest.TestCase):
@@ -3272,6 +3428,21 @@ class DailyReviewGeneratorTests(unittest.TestCase):
         self.assertEqual(check["wrong_spot_sign"], ["ACT/USDT"])
         self.assertEqual(check["wrong_perp_sign"], ["ACT/USDT"])
 
+    def test_pair_conservation_rejects_a_large_quantity_mismatch(self) -> None:
+        module = self._module()
+        positions = {
+            "ETC/USDT": 379.314916,
+            "ETC/USDT:USDT": -0.001,
+        }
+        check = module.pair_conservation(
+            positions,
+            ["ETC/USDT"],
+            contract_sizes={"ETC/USDT:USDT": 10.0},
+        )
+        self.assertFalse(check["ok"])
+        self.assertEqual(check["size_mismatches"][0]["symbol"], "ETC/USDT")
+        self.assertGreater(check["size_mismatches"][0]["difference"], 379.0)
+
     def test_live_rate_funding_uses_the_public_rate_not_the_venue_bills(self) -> None:
         """结论口径：空头永续收正费率、多头付；缺费率文件时报"拿不到"而不是猜。"""
         module = self._module()
@@ -4029,6 +4200,11 @@ class _PairedExecutionTestsBase(unittest.TestCase):
         close_perp = perp.requests[-1]
         self.assertEqual(close_perp.side, "buy")
         self.assertTrue(close_perp.reduce_only, "must not flip into a new long")
+        self.assertEqual(
+            close_perp.position_side,
+            "short",
+            "posSide must travel with the request, not a mutable wrapper attribute",
+        )
         self.assertEqual(spot.requests[-1].side, "sell")
 
     def test_an_async_open_spot_order_is_waited_for_not_treated_as_a_failure(self) -> None:
@@ -4722,6 +4898,30 @@ class PerpShortBookTests(unittest.TestCase):
         self.assertAlmostEqual(book.realized_total, (0.25 - 0.20) * 100.0)
         self.assertNotIn("X/USDT:USDT", book.open_positions())
 
+    def test_realised_swap_pnl_uses_contract_value(self) -> None:
+        fill = lambda cid, side, price, ts: Fill(
+            cid, "ACT/USDT:USDT", side, 10.0, price,
+            fee=0.5, fee_ccy="USDT", ts=ts, tag="test",
+        )
+        book = PositionBook(contract_sizes={"ACT/USDT:USDT": 10.0})
+        book.apply_fill(fill("open", "sell", 1.0, 1))
+        realized = book.apply_fill(fill("close", "buy", 0.9, 2))
+
+        self.assertAlmostEqual(realized, 9.5)  # 10 contracts x 0.1 x ctVal 10 - fee
+        self.assertAlmostEqual(book.cash, 9.0)  # close PnL +9.5, opening fee -0.5
+        self.assertEqual(book.positions["ACT/USDT:USDT"].ct_val, 10.0)
+
+    def test_swap_fees_are_charged_when_opening_without_realised_pnl(self) -> None:
+        book = PositionBook(contract_sizes={"ACT/USDT:USDT": 10.0})
+        fill = Fill(
+            "open", "ACT/USDT:USDT", "buy", 10.0, 1.0,
+            fee=0.5, fee_ccy="USDT", ts=1, tag="test",
+        )
+        book.apply_fill(fill)
+
+        self.assertAlmostEqual(book.cash, -0.5)
+        self.assertAlmostEqual(book.realized_total, -0.5)
+
     def test_a_spot_oversell_is_still_clamped(self) -> None:
         """The spot invariant this fix must not break: you cannot sell what you
         do not have, so an oversell stays a data error rather than a fake short."""
@@ -4788,6 +4988,53 @@ class CashBasisTests(unittest.TestCase):
             AccountState(venue="v"), _Book(), cash_baseline=95.0, cash_tolerance=1.0
         )
         self.assertTrue(report.ok, report.diffs)
+
+    def test_rebaseline_offsets_cumulative_ledger_cash(self) -> None:
+        from ta.execution.oms import OMS
+
+        class _Venue:
+            name = "v"
+
+            def account_snapshot(self):
+                return {"cash": 1_100.0, "cash_bal": 1_100.0, "positions": {}}
+
+        class _Book:
+            cash = 150.0
+            marks: dict = {}
+
+            def open_positions(self):
+                return {}
+
+            def equity(self):
+                return 0.0
+
+        report = OMS(_Venue(), None).reconcile(  # type: ignore[arg-type]
+            AccountState(venue="v"),
+            _Book(),
+            cash_baseline=1_000.0,
+            cash_flow_offset=50.0,
+            cash_tolerance=1.0,
+        )
+        self.assertTrue(report.ok, report.diffs)
+        self.assertAlmostEqual(report.local["cash_expected"], 1_100.0)
+
+    def test_baseline_round_trips_the_ledger_offset(self) -> None:
+        from ta.baseline import from_account, load, save
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline.json"
+            save(
+                path,
+                from_account(
+                    "v",
+                    AccountState(venue="v", cash=100.0, cash_bal=90.0),
+                    ledger_cash=-25.0,
+                ),
+            )
+            loaded = load(path)
+
+        self.assertIsNotNone(loaded)
+        self.assertAlmostEqual(loaded.ledger_cash, -25.0)
 
 
 class ReconcileSwapFixTests(unittest.TestCase):
@@ -5000,6 +5247,19 @@ class CashResidualStabilityTests(unittest.TestCase):
         out = cash_residuals(ledger)
         self.assertEqual(len(out), 1)
         self.assertAlmostEqual(out[0], 98486.20042395 - 97423.84241606, places=6)
+
+    def test_reconciliation_history_before_a_new_baseline_is_ignored(self) -> None:
+        from ta.dashboard import reconciliation_checks_since
+
+        ledger = [
+            {"ts": 100, "kind": "risk", "action": "reconciliation mismatch",
+             "diffs": [self.DIFF]},
+            {"ts": 200, "kind": "risk", "action": "reconciliation mismatch",
+             "diffs": [self.DIFF]},
+            {"ts": 300, "kind": "risk", "action": "other", "diffs": [self.DIFF]},
+        ]
+        recent = reconciliation_checks_since(ledger, since_ms=200)
+        self.assertEqual([row["ts"] for row in recent], [200])
 
     def test_position_diffs_are_not_cash(self) -> None:
         from ta.dashboard import cash_residuals, position_diff_count
@@ -6245,6 +6505,109 @@ class PostOnlyFlagTests(unittest.TestCase):
         )
         self.assertNotIn("ordType", sent)
 
+    def test_ioc_is_opt_in_and_reaches_okx_as_ordtype(self) -> None:
+        from ta.venues.ccxt_venue import CcxtVenue
+
+        self.assertFalse(
+            OrderRequest(
+                client_order_id="default",
+                symbol="DOGE/USDT",
+                side="sell",
+                qty=1.0,
+            ).ioc
+        )
+        venue = CcxtVenue("okx", api_key="k", secret="s", password="p", sandbox=True)
+        sent: dict = {}
+
+        class _Ex:
+            markets = {
+                "DOGE/USDT": {
+                    "spot": True,
+                    "contract": False,
+                    "base": "DOGE",
+                    "quote": "USDT",
+                    "limits": {"amount": {"min": 1.0}},
+                },
+            }
+
+            def fetch_balance(self, params=None):
+                return {"DOGE": {"free": 1e9}, "USDT": {"free": 1e9}}
+
+            def create_order(self, symbol, type_, side, amount, price, params):
+                sent.update(params)
+                return {
+                    "id": "1",
+                    "clientOrderId": params["clientOrderId"],
+                    "symbol": symbol,
+                    "side": side,
+                    "type": type_,
+                    "amount": amount,
+                    "filled": 0.0,
+                    "status": "open",
+                    "price": price,
+                }
+
+            def amount_to_precision(self, symbol, amount):
+                return amount
+
+        venue.ex = _Ex()
+        venue.ex.markets = {"X/USDT": {}}
+        venue.spot_td_mode = "cross"
+        venue.place_order(
+            OrderRequest(
+                client_order_id="ioc",
+                symbol="DOGE/USDT",
+                side="sell",
+                qty=10.0,
+                type="limit",
+                price=0.1,
+                ioc=True,
+            )
+        )
+
+        self.assertEqual(sent.get("ordType"), "ioc")
+
+
+class ExitPriceBandTests(unittest.TestCase):
+    def test_ioc_exit_refuses_a_price_below_the_venue_sell_band(self) -> None:
+        from ta.venues.ccxt_venue import CcxtVenue
+
+        venue = CcxtVenue("okx", api_key="k", secret="s", password="p", sandbox=True)
+
+        class _Ex:
+            markets = {
+                "BOME/USDT": {
+                    "id": "BOME-USDT",
+                    "spot": True,
+                    "contract": False,
+                    "base": "BOME",
+                    "quote": "USDT",
+                },
+            }
+
+            def fetch_order_book(self, symbol, limit=50):
+                return {
+                    "bids": [[0.000473, 21558.0], [0.000472, 2446.0]],
+                    "asks": [[0.000476, 1000.0]],
+                }
+
+            def price_to_precision(self, symbol, price):
+                return f"{price:.6f}"
+
+            def publicGetPublicPriceLimit(self, params):
+                return {"data": [{"sellLmt": "0.000485", "buyLmt": "0.000503"}]}
+
+        venue.ex = _Ex()
+
+        self.assertIsNone(
+            venue.max_exit_order(
+                "BOME/USDT",
+                34_000.0,
+                side="sell",
+                max_impact_bps=50.0,
+            )
+        )
+
 
 class TradFiLegIdentityTests(unittest.TestCase):
     """Cryptos that merely START with X must not draw on the TradFi quota.
@@ -7408,6 +7771,25 @@ class DailyReviewDecompositionTests(unittest.TestCase):
         text = markdown("2026-10-30", stats)
         self.assertNotIn("+$-", text)
         self.assertIn("CRV/USDT:USDT -$57.97", text)
+
+    def test_daily_review_excludes_an_isolated_equity_jump_from_peak_trough(self) -> None:
+        from scripts.daily_review import find_equity_anomalies, summarise
+
+        rows = [
+            {"kind": "equity", "ts": 1, "equity": 100_000.0},
+            {"kind": "equity", "ts": 2, "equity": 94_000.0},
+            {"kind": "equity", "ts": 3, "equity": 99_999.0},
+            {"kind": "equity", "ts": 4, "equity": 100_100.0},
+        ]
+
+        anomalies = find_equity_anomalies(rows)
+
+        self.assertEqual(len(anomalies), 1)
+        self.assertEqual(anomalies[0]["equity"], 94_000.0)
+        self.assertAlmostEqual(anomalies[0]["recovery_pct"], 0.001)
+        stats = summarise(rows, 0, 5)
+        self.assertEqual(stats["equity_rows_used"], 3)
+        self.assertEqual(stats["equity_trough"], 99_999.0)
 
 
 class TradfiWatchListTests(unittest.TestCase):

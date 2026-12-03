@@ -25,7 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from .swap_math import ContractSpec, SwapMathError, contracts_to_base
+from .swap_math import ContractSpec, contracts_to_base
 
 
 class SwapOrderError(ValueError):
@@ -64,6 +64,26 @@ def pos_side_for(side: str, *, reduce_only: bool, current: str = "long") -> str:
             raise SwapOrderError(f"cannot close a {current!r} position")
         return current
     return "long" if side == "buy" else "short"
+
+
+def requested_pos_side(
+    side: str,
+    *,
+    reduce_only: bool,
+    explicit: str | None,
+    default: str = "long",
+) -> str:
+    """Resolve posSide from the order first, then the venue default.
+
+    Order-level intent must win over mutable venue state. ``CcxtVenue`` is often
+    wrapped by ``ResilientVenue``; a caller that sets the wrapper's
+    ``default_pos_side`` does not necessarily update the inner venue.
+    """
+    return pos_side_for(
+        side,
+        reduce_only=reduce_only,
+        current=str(explicit or default),
+    )
 
 
 def build_order_params(

@@ -126,9 +126,21 @@ def _explain_cash(config, rows: list[dict], book: dict[str, float]) -> None:
 
     # The book's own cash flow, computed the way the runner computes it - not the
     # sum of notionals, which is a different (and misleading) number for swaps.
+    perp_symbols = {
+        str(row.get("symbol") or "")
+        for row in rows
+        if row.get("kind") == "fill" and ":" in str(row.get("symbol") or "")
+    }
+    contract_sizes = {
+        symbol: float(
+            (((venue.ex.markets or {}).get(symbol) or {}).get("contractSize") or 1.0)
+        )
+        for symbol in perp_symbols
+    }
     flows = PositionBook.replay(
         [_fill_from_event(r) for r in rows if r.get("kind") == "fill"],
         base_ccy="USDT",
+        contract_sizes=contract_sizes,
     ).cash
     print("\n--- cash explanation ---")
     print(f"  venue bills           {len(bills):>6}   (our ledger has "
@@ -249,11 +261,17 @@ def main() -> int:
     perp_venue = _venue_swap_positions(venue)
     # Entry prices come from the same replay the runner uses, so the write-off is
     # PnL-neutral (see plan_swap_fix).
-    entry_price = {
-        s: p.avg_price for s, p in PositionBook.replay(
-            Ledger.read_fills(ledger_path), base_ccy="USDT"
-        ).positions.items()
-    }
+    replay_book = PositionBook.replay(
+        Ledger.read_fills(ledger_path),
+        base_ccy="USDT",
+        contract_sizes={
+            symbol: float(
+                (((venue.ex.markets or {}).get(symbol) or {}).get("contractSize") or 1.0)
+            )
+            for symbol in perp_local
+        },
+    )
+    entry_price = {s: p.avg_price for s, p in replay_book.positions.items()}
     print(f"\n{'swap symbol':<22}{'ledger':>16}{'venue':>16}{'action':>12}")
     for symbol in sorted(set(perp_local) | set(perp_venue)):
         local = perp_local.get(symbol, 0.0)

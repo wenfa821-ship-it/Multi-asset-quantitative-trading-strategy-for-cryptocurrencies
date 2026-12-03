@@ -1,0 +1,50 @@
+{
+ "LINK/USDT": {
+  "pair_id": "PAIR17950105024030001O",
+  "base_qty": 236.024903,
+  "spot_entry": 9.13,
+  "perp_entry": 9.121993983560714,
+  "opened_ts": 1795010512600,
+  "guard_high_water_bps": 52.567342344700904
+ },
+ "BNB/USDT": {
+  "pair_id": "PAIR17951866057460001O",
+  "base_qty": 3.786414,
+  "spot_entry": 570.5742597085264,
+  "perp_entry": 568.7537037037036,
+  "opened_ts": 1795186616116,
+  "guard_high_water_bps": 8.402832532653422
+ },
+ "ETC/USDT": {
+  "pair_id": "PAIR17954398448060001O",
+  "base_qty": 371.547883,
+  "spot_entry": 5.813,
+  "perp_entry": 5.808,
+  "opened_ts": 1795439856904,
+  "guard_high_water_bps": 1.720282126269283
+ },
+ "ETHFI/USDT": {
+  "pair_id": "PAIR17952985045490001O",
+  "base_qty": 4613.9494,
+  "spot_entry": 0.4679,
+  "perp_entry": 0.4674478864079776,
+  "opened_ts": 1795298514901,
+  "guard_high_water_bps": 84.37457593455034
+ },
+ "LTC/USDT": {
+  "pair_id": "PAIR17954315571050001O",
+  "base_qty": 53.157824,
+  "spot_entry": 40.67000000000001,
+  "perp_entry": 40.62239999999999,
+  "opened_ts": 1795431565931,
+  "guard_high_water_bps": 2.532579296773936
+ },
+ "COMP/USDT": {
+  "pair_id": "PAIR17954361205040001O",
+  "base_qty": 124.151459,
+  "spot_entry": 17.38,
+  "perp_entry": 17.46,
+  "opened_ts": 1795437779256,
+  "guard_high_water_bps": 126.58227848101404
+ }
+}

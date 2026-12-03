@@ -19,12 +19,20 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config-dir", default="config")
     parser.add_argument("--edge", default="data/readiness/edge.json")
+    parser.add_argument(
+        "--retrospective",
+        default="data/readiness/strategy-retrospective.json",
+    )
     parser.add_argument("--output", default="data/readiness/strategy-admission.json")
     parser.add_argument("--write", action="store_true", help="write the JSON decision report")
     args = parser.parse_args()
 
     config = Config.load(args.config_dir)
-    result = strategy_admission(config, edge_path=args.edge)
+    result = strategy_admission(
+        config,
+        edge_path=args.edge,
+        retrospective_path=args.retrospective,
+    )
     print("strategy admission policy:", result["policy"])
     print("evidence:", result["evidence_generated_at"] or result["error"] or "unknown")
     for row in result["decisions"]:

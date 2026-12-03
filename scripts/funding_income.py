@@ -100,7 +100,7 @@ def live_rate_summary(
     准，而实现收益（场馆账单）实测是模拟盘费率（CRV 248 倍、且实盘为负时照样付钱）。
     所以每一行必须**同时**带两个口径，看的人不用记得哪条能用：账单=事实，公开费率=结论。
     """
-    from ta.funding import income_from_rates, load_funding_dir
+    from ta.funding import income_from_rates, inferred_contract_sizes, load_funding_dir
 
     series = load_funding_dir(Path(funding_dir) if funding_dir
                               else PROJECT / "data" / "history" / "funding")
@@ -121,9 +121,17 @@ def live_rate_summary(
         return {"available": False, "total": None, "by_symbol": {},
                 "reason": "账本里没有 equity 记录，拿不到持仓名义"}
     last = equity[-1]
-    return {"available": True,
-            **income_from_rates(last.get("positions") or {}, last.get("marks") or {},
-                                series, start_ms, end_ms)}
+    return {
+        "available": True,
+        **income_from_rates(
+            last.get("positions") or {},
+            last.get("marks") or {},
+            series,
+            start_ms,
+            end_ms,
+            contract_sizes=inferred_contract_sizes(rows),
+        ),
+    }
 sys.path.insert(0, str(PROJECT / "src"))
 
 from ta.config import Config, load_env_file  # noqa: E402
@@ -279,7 +287,11 @@ def main() -> int:
         return 0
     existing: list[dict] = []
     if target.exists():
-        existing = [json.loads(l) for l in target.read_text(encoding="utf-8").splitlines() if l.strip()]
+        existing = [
+            json.loads(line)
+            for line in target.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
     existing = [r for r in existing if r.get("date") != day]
     existing.append(row)
     existing.sort(key=lambda r: str(r.get("date")))

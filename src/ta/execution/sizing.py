@@ -49,12 +49,73 @@ def book_impact_bps(
         remaining -= take
         if remaining <= 0:
             break
-    if filled < qty or filled <= 0:
+    fill_tolerance = max(1e-12, abs(float(qty)) * 1e-12)
+    if filled + fill_tolerance < qty or filled <= 0:
         return None                      # too thin to judge == too thin to trade
     vwap = notional / filled
     if str(side).lower() == "buy":
         return (vwap / mid - 1.0) * 10_000.0
     return (1.0 - vwap / mid) * 10_000.0
+
+
+def max_qty_within_impact(
+    levels: list[tuple[float, float]],
+    mid: float,
+    side: str,
+    cap_bps: float,
+    *,
+    max_qty: float | None = None,
+) -> float:
+    """Largest quantity the visible book can fill without exceeding ``cap_bps``.
+
+    This is the staged-exit counterpart to :func:`book_impact_bps`. The latter
+    deliberately refuses a request when the whole quantity is unavailable; that
+    is correct for an entry but wrong for an exit, where a thin book may still
+    support a safe partial reduction.
+
+    The calculation consumes levels in the order supplied by the venue. At the
+    first level that cannot be taken in full under the cap, it binary-searches
+    the safe part of that level. Hidden liquidity is never assumed.
+    """
+    if mid <= 0 or cap_bps < 0 or not levels:
+        return 0.0
+    limit = float("inf") if max_qty is None else max(0.0, float(max_qty))
+    if limit <= 0:
+        return 0.0
+
+    filled = 0.0
+    notional = 0.0
+    buy = str(side).lower() == "buy"
+
+    def impact(qty: float, price: float) -> float:
+        next_filled = filled + qty
+        next_notional = notional + qty * price
+        vwap = next_notional / next_filled
+        return (vwap / mid - 1.0) * 10_000.0 if buy else (1.0 - vwap / mid) * 10_000.0
+
+    for price, size in levels:
+        if price <= 0 or size <= 0:
+            continue
+        take = min(float(size), limit - filled)
+        if take <= 0:
+            break
+        if impact(take, float(price)) <= cap_bps + 1e-12:
+            filled += take
+            notional += take * float(price)
+            continue
+
+        low, high = 0.0, take
+        for _ in range(32):
+            probe = (low + high) / 2.0
+            if impact(probe, float(price)) <= cap_bps + 1e-12:
+                low = probe
+            else:
+                high = probe
+        filled += low
+        notional += low * float(price)
+        break
+
+    return filled
 
 
 def carry_pair_qty(equity: float, notional_pct: float, mark: float) -> float:

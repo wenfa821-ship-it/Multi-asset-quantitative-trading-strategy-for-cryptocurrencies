@@ -233,6 +233,12 @@ class ResilientVenue(Venue):
     def min_notional(self, symbol: str) -> float:
         return self.inner.min_notional(symbol)
 
+    def min_qty(self, symbol: str) -> float:
+        return self.inner.min_qty(symbol)
+
+    def spread_bps(self, symbol: str) -> float | None:
+        return self.inner.spread_bps(symbol)
+
     def account_snapshot(self) -> dict[str, Any]:
         return self._guarded(
             "account_snapshot", self.inner.account_snapshot, self.read_policy, "read"

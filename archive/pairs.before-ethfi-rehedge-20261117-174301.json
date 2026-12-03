@@ -1,0 +1,42 @@
+{
+ "AUCTION/USDT": {
+  "pair_id": "PAIR17945496296500001O",
+  "base_qty": 783.1600000000001,
+  "spot_entry": 2.767,
+  "perp_entry": 2.0883738084300822,
+  "opened_ts": 1794884658752,
+  "guard_high_water_bps": 0.0
+ },
+ "BNB/USDT": {
+  "pair_id": "PAIR17947426724170001O",
+  "base_qty": 3.666154,
+  "spot_entry": 592.3471113051988,
+  "perp_entry": 598.2918032786886,
+  "opened_ts": 1794742681029,
+  "guard_high_water_bps": 270.86638336323296
+ },
+ "BOME/USDT": {
+  "pair_id": "PAIR17947440969410001O",
+  "base_qty": 1983496.0,
+  "spot_entry": 0.000488,
+  "perp_entry": 0.0005353570347961,
+  "opened_ts": 1794744108902,
+  "guard_high_water_bps": 1564.693335985656
+ },
+ "ETHFI/USDT": {
+  "pair_id": "PAIR17947476477870001O",
+  "base_qty": 4360.1664,
+  "spot_entry": 0.4991755274018899,
+  "perp_entry": 0.5077848623853214,
+  "opened_ts": 1794747655873,
+  "guard_high_water_bps": 444.9203489407159
+ },
+ "NEAR/USDT": {
+  "pair_id": "PAIR17948847824790001O",
+  "base_qty": 684.84824371,
+  "spot_entry": 3.1820389355662146,
+  "perp_entry": 3.179,
+  "opened_ts": 1794884790355,
+  "guard_high_water_bps": 0.0
+ }
+}

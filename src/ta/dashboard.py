@@ -42,6 +42,7 @@ from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 from .config import Config
+from .funding import inferred_contract_sizes
 from .risk.engine import leg_of
 from .risk_budget import build_risk_budget
 from .strategy_policy import strategy_admission
@@ -149,32 +150,6 @@ def parse_metrics(text: str) -> dict[str, float]:
         except ValueError:
             continue
     return out
-
-
-def inferred_contract_sizes(rows: list[dict[str, Any]]) -> dict[str, float]:
-    """Infer base units per derivative contract from paired order/fill rows."""
-    orders = {
-        str(row["client_order_id"]): row
-        for row in rows
-        if row.get("kind") == "order" and row.get("client_order_id")
-    }
-    filled: dict[str, float] = {}
-    for fill in rows:
-        client_id = fill.get("client_order_id")
-        if fill.get("kind") == "fill" and client_id:
-            filled[str(client_id)] = filled.get(str(client_id), 0.0) + float(
-                fill.get("qty") or 0.0
-            )
-    ratios: dict[str, list[float]] = {}
-    for client_id, order in orders.items():
-        symbol = str(order.get("symbol") or "")
-        qty = filled.get(client_id, 0.0)
-        if ":" not in symbol or qty <= 0:
-            continue
-        ratio = float(order.get("qty") or 0.0) / qty
-        if 1e-8 <= ratio <= 1e8:
-            ratios.setdefault(symbol, []).append(ratio)
-    return {symbol: float(st.median(values)) for symbol, values in ratios.items()}
 
 
 def round_trips(fills: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -423,6 +398,19 @@ def cash_series(ledger: list[dict[str, Any]]) -> list[tuple[float, float]]:
     return out
 
 
+def reconciliation_checks_since(
+    ledger: list[dict[str, Any]], since_ms: int = 0
+) -> list[dict[str, Any]]:
+    """Reconciliation mismatch rows at or after a baseline checkpoint."""
+    return [
+        event
+        for event in ledger
+        if event.get("kind") == "risk"
+        and event.get("action") == "reconciliation mismatch"
+        and int(event.get("ts") or 0) >= int(since_ms)
+    ]
+
+
 def basis_step_index(
     series: list[tuple[float, float]], *, tolerance: float = CASH_RESIDUAL_DRIFT_USD
 ) -> int:
@@ -630,6 +618,7 @@ class DashboardData:
             positions: dict[str, float] = {}
             position_details: list[dict[str, Any]] = []
             dust: dict[str, float] = {}
+            dust_details: list[dict[str, Any]] = []
             # Same rule the runner uses: a holding the bot could never sell is
             # rounding residue, not a position. OKX charges spot fees in the base
             # asset, so every closed trade leaves ~1e-7 behind - counting those
@@ -660,6 +649,12 @@ class DashboardData:
                 value += notional
                 if trivial_usd > 0 and notional < trivial_usd:
                     dust[symbol] = amount
+                    dust_details.append({
+                        "symbol": symbol,
+                        "qty": amount,
+                        "price": round(price, 12),
+                        "notional": round(notional, 6),
+                    })
                     dust_value += notional
                 else:
                     positions[symbol] = amount
@@ -669,6 +664,17 @@ class DashboardData:
                         "price": round(price, 12),
                         "notional": round(notional, 2),
                     })
+            open_order_ids: list[str] = []
+            open_orders_available = False
+            try:
+                open_order_ids = sorted(
+                    str(order.get("id") or "")
+                    for order in (exchange.fetch_open_orders() or [])
+                    if order.get("id")
+                )
+                open_orders_available = True
+            except Exception:  # noqa: BLE001 - fall back to ledger evidence
+                pass
             result = {
                 "available": True,
                 "error": "",
@@ -681,6 +687,11 @@ class DashboardData:
                 "position_count": len(positions),
                 "dust_count": len(dust),
                 "dust_notional": round(dust_value, 6),
+                "dust_details": sorted(
+                    dust_details, key=lambda row: row["notional"], reverse=True
+                ),
+                "open_order_ids": open_order_ids,
+                "open_orders_available": open_orders_available,
                 "read_at": int(time.time() * 1000),
             }
         except Exception as exc:  # noqa: BLE001 - the page must survive a venue outage
@@ -741,11 +752,24 @@ class DashboardData:
                     "status": "持仓",
                     "source": "venue",
                 })
+            open_order_ids: list[str] = []
+            open_orders_available = False
+            try:
+                open_order_ids = sorted(
+                    str(order.get("id") or "")
+                    for order in (exchange.fetch_open_orders() or [])
+                    if order.get("id")
+                )
+                open_orders_available = True
+            except Exception:  # noqa: BLE001 - fall back to ledger evidence
+                pass
             result.update({
                 "available": True,
                 "position_mode": mode,
                 "position_mode_label": mode_label,
                 "positions": positions,
+                "open_order_ids": open_order_ids,
+                "open_orders_available": open_orders_available,
                 "read_at": int(time.time() * 1000),
             })
         except Exception as exc:  # noqa: BLE001 - dashboard must remain readable
@@ -764,6 +788,14 @@ class DashboardData:
             rows = read_jsonl(self.ledger_path, limit=self.max_rows)
             self._ledger_cache = (signature, rows)
             return rows
+
+    def _baseline_created_ms(self) -> int:
+        path = self.config.data_dir / f"baseline.{self.venue}.json"
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return 0
+        return _iso_to_ms(payload.get("created_at"))
 
     def _alerts(self) -> list[dict[str, Any]]:
         signature = self._file_signature(self.alerts_path)
@@ -948,6 +980,13 @@ class DashboardData:
             "notional": item.get("notional"),
             "status": "持仓",
         } for item in position_details]
+        dust_positions = [{
+            "symbol": item["symbol"],
+            "qty": float(item.get("qty") or 0.0),
+            "price": item.get("price"),
+            "notional": item.get("notional"),
+            "status": "灰尘",
+        } for item in (live.get("dust_details") or [])]
         contract_positions = list(swap.get("positions") or [])
         if not swap.get("available"):
             sizes = inferred_contract_sizes(ledger)
@@ -999,6 +1038,7 @@ class DashboardData:
 
         group_defs = [
             ("spot", "现货"),
+            ("spot_dust", "现货灰尘"),
             ("perp_long", "合约多单"),
             ("perp_short", "合约空单"),
             ("tradfi", "TradFi"),
@@ -1012,6 +1052,11 @@ class DashboardData:
         for row in positions:
             row["asset_class"] = spot_asset(str(row["symbol"]))
             group = position_groups[row["asset_class"]]
+            group["positions"].append(row)
+            group["notional"] += float(row.get("notional") or 0.0)
+        for row in dust_positions:
+            row["asset_class"] = "spot_dust"
+            group = position_groups["spot_dust"]
             group["positions"].append(row)
             group["notional"] += float(row.get("notional") or 0.0)
         for row in contract_positions:
@@ -1094,6 +1139,11 @@ class DashboardData:
             if event.get("kind") == "order" and event.get("client_order_id"):
                 latest_orders[str(event["client_order_id"])] = event
         pending_orders = []
+        known_open_ids = {
+            str(client_id)
+            for source in (live, swap)
+            for client_id in (source.get("open_order_ids") or [])
+        }
         for client_id, event in latest_orders.items():
             if int(event.get("ts") or 0) < since_ms:
                 continue
@@ -1103,6 +1153,14 @@ class DashboardData:
             # not sitting in the venue queue; unlike a limit order, it should not
             # remain here forever because of fee/contract-unit rounding.
             if qty <= 0 or client_id in fills_by_order:
+                continue
+            symbol = str(event.get("symbol") or "")
+            source = swap if ":" in symbol else live
+            # A cancelled order remains status=open in the append-only ledger
+            # because the OMS does not write a second "order" row on cancel.
+            # When the venue's open-order list is readable, it is authoritative:
+            # absent from that list means the order is no longer pending.
+            if source.get("open_orders_available") and client_id not in known_open_ids:
                 continue
             price = float(event.get("avg_price") or event.get("price") or 0.0)
             pending_orders.append({
@@ -1126,8 +1184,12 @@ class DashboardData:
             "position_mode_source": "venue" if swap.get("available") else "ledger_fallback",
             "summary": {
                 "spot_positions": len(positions),
+                "spot_dust_positions": len(dust_positions),
                 "contract_positions": len(contract_positions),
                 "positions": len(positions) + len(contract_positions),
+                "dust_notional": round(
+                    sum(float(row.get("notional") or 0.0) for row in dust_positions), 6
+                ),
                 "queued_signals": len(queued_rows),
                 "blocked_24h": blocked_total,
                 "pending_orders": len(pending_orders),
@@ -1136,6 +1198,7 @@ class DashboardData:
                 "closed_win_rate": closed.get("win_rate", 0.0),
             },
             "positions": positions,
+            "dust_positions": dust_positions,
             "contract_positions": contract_positions,
             "position_groups": list(position_groups.values()),
             "queued": queued_rows,
@@ -1825,8 +1888,14 @@ class DashboardData:
         series = load_funding_dir(self.config.path("data/history/funding"))
         if not series:
             return {**out, "available": False, "reason": "没有费率文件（data/history/funding）"}
-        live = income_from_rates(equity[-1].get("positions") or {},
-                                 equity[-1].get("marks") or {}, series, start_ms, now_ms)
+        live = income_from_rates(
+            equity[-1].get("positions") or {},
+            equity[-1].get("marks") or {},
+            series,
+            start_ms,
+            now_ms,
+            contract_sizes=inferred_contract_sizes(ledger),
+        )
         out.update({"available": True, "live_usd": live["total"], "partial": live["partial"],
                     "series_through": live["series_through"],
                     "missing_series": live["missing_series"]})
@@ -1975,10 +2044,9 @@ class DashboardData:
 
         # Position diffs are a HARD zero: a leg the venue does not have (or has at
         # a different size) is a real book error - that is what the phantoms were.
-        recent_checks = [
-            e for e in ledger
-            if e.get("kind") == "risk" and e.get("action") == "reconciliation mismatch"
-        ]
+        recent_checks = reconciliation_checks_since(
+            ledger, self._baseline_created_ms()
+        )
         # 2026-10-12: 加**新鲜度**约束。runner 只在「不匹配签名变化」时记一条（成功时不记），
         # 而签名里含场馆现金值 —— 现金随资金费大约每小时变一次，所以**真的还在不一致**会
         # 每小时刷新一条；已经解决的那条不会再刷新。没有这条约束时，任何一次历史位置差都会

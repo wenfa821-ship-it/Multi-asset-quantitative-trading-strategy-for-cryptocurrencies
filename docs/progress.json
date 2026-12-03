@@ -1,6 +1,6 @@
 {
  "note": "项目名：多资产组合策略（2026-10-11 用户定名；目录仍为 trading-agent）。渲染进 README.md 的 '进度表' 区块（scripts/progress.py）。state ∈ done/in_progress/gated/waiting_data/blocked/not_started。每轮工作开始先读它、结束更新它 —— 这一张表是『下一步做什么』的唯一事实来源。**挂起政策（2026-10-11 用户决定）**：剩余的 waiting_data 项一律**不再逐轮更新**，等进入实盘阶段再统一重估；在此之前它们不需要任何动作。",
- "updated": "2026-11-04",
+ "updated": "2026-11-12",
  "rows": [
   {
    "id": "path-1",
@@ -276,6 +276,20 @@
    "next": "**已启用（2026-10-11 用户决定）**：执行放在 **runner 内部**（`_check_carry_rotation` 每 tick 读 `data/carry/rotation.jsonl`，命中就用 runner 自己的 `PairedExecutor.close_pair()` 平掉），**只平旧、绝不开新**；三条护栏写死：只接受 runner 真实持有的对、名义 ≤ 权益 5%、每日 ≤ 1 次（拒绝也回原因）。配置开关 `[strategies.carry_funding] rotation_enabled = true`，可随时关。触发仍由检测器给（连续 3 天中位 <1 bp/天且回本 <30 天）；今日无提案，链路待命"
   },
   {
+   "id": "carry-pair-guard",
+   "item": "carry 配对级利润锁定与亏损保护（现货多 + 永续空净盯市）",
+   "state": "done",
+   "gate": "2026-11-12 已修复：OrderRequest 新增订单级 position_side，PairedExecutor 平空腿显式发送 short，CcxtVenue 优先采用该字段，不再依赖 ResilientVenue 包装层可变属性。新增回归测试并实际用同一路径清理 ETC/CRV/GRAM/BAND 四组残腿；清理后 GRAM/BAND 为零，ETC/CRV 分别只剩当前 carry 空头 321.26/8,646。全量 555 条测试通过。",
+   "next": "runner 已恢复后继续观察 pair guard 下一次触发，必须确认平仓后 order center 只剩目标 legs、没有新增 long/short；再决定是否改名/归档清理脚本。"
+  },
+  {
+   "id": "legacy-hedge-residue",
+   "item": "历史净零 long+short 毛腿的独立清理",
+   "state": "done",
+   "gate": "2026-11-12 用户授权后暂停 runner，用 cleanup_carry_guard_residue.py 按白名单、reduce-only、双腿对向清理 ETHFI/ACT/HBAR/LINK/NEAR/SUI/LTC 七组历史毛腿。结果全部清零；加上此前的 ETC/CRV/GRAM/BAND，共 11 组、22 笔清理成交、手续费 $19.3646。看板 order_center 从 18 条合约腿降到 5 条，均对应当前 carry 空头。",
+   "next": "已完成并恢复 runner；后续只需观察正常 carry 开平仓，不再保留这项维护待办。"
+  },
+  {
    "id": "onchain-1h-hypothesis",
    "item": "1.3 · 链上 +1h 高换手假设的正式判定",
    "state": "done",
@@ -435,6 +449,20 @@
    "state": "done",
    "gate": "2026-10-13 起累积：①「网络降级」改按最近 24h 次数判（>5 次/24h 才 warn）②「待你决定」面板 ③「切实盘门槛」面板（读 data/readiness/readiness.json）。**2026-10-13 用户批准后已重启**（`launchctl kickstart -k`，pid 75069 → 6360），三处全部实测生效：`/api/snapshot` 出现 `readiness` 键（6 条门槛 / 0-5）、`decisions` 6 行、红旗里「网络降级计数」按 24h 口径显示",
    "next": "维护：以后改服务端代码仍需重启才生效；HTML 部分一直是即时生效的"
+  },
+  {
+   "id": "reconciliation-cash-hardening",
+   "item": "永续现金对账：ctVal 已实现盈亏、开仓手续费与可重置 baseline 偏移",
+   "state": "done",
+   "gate": "2026-11-12：PositionBook 回放按合约面值计算永续已实现盈亏，所有永续开仓/平仓手续费均进入现金；Fill 持久化 ct_val，旧账可由场馆合约表补齐。VenueBaseline 新增 ledger_cash 偏移，当前 baseline 为 cash_bal=97,258.1576、ledger_cash=-4,091.0717。旧 baseline 已备份，新基线现场对账 reconciled=True。",
+   "next": "维护：以后只在确认仓位逐腿一致、无未提交订单时重置 baseline；不得用重置掩盖 position diff。"
+  },
+  {
+   "id": "dashboard-pending-venue-truth",
+   "item": "订单中心 pending 状态以场馆实际开放订单为准",
+   "state": "done",
+   "gate": "2026-11-12：live/swap 读取同时拉取当前 open orders；当对应场馆列表可读时，账本中 status=open 但已不在场馆开放列表的订单不再显示为 pending。旧 ETC 已撤限价单实测从 1 降为 0，首页 200。",
+   "next": "维护：若场馆挂单列表读取失败，保留账本证据作为降级显示，不用网络失败清空挂单。"
   },
   {
    "id": "data-files-in-git",
