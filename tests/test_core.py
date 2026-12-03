@@ -2258,12 +2258,28 @@ class DashboardTests(unittest.TestCase):
     def test_dashboard_reuses_parsed_ledger_until_the_file_changes(self) -> None:
         from unittest.mock import patch
 
-        data = self._data()
-        with patch("ta.dashboard.read_jsonl", return_value=[{"kind": "equity"}]) as reader:
-            first = data._ledger()
-            second = data._ledger()
-        self.assertIs(first, second)
-        reader.assert_called_once()
+        from ta.dashboard import DashboardData
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "project"
+            config_dir = work / "config"
+            data_dir = work / "data"
+            config_dir.mkdir(parents=True)
+            data_dir.mkdir()
+            for toml in CONFIG_DIR.glob("*.toml"):
+                shutil.copy(toml, config_dir / toml.name)
+            (data_dir / "ledger.okx_demo.jsonl").write_text(
+                '{"kind": "equity"}\n', encoding="utf-8"
+            )
+
+            data = DashboardData(config_dir)
+            with patch(
+                "ta.dashboard.read_jsonl", return_value=[{"kind": "equity"}]
+            ) as reader:
+                first = data._ledger()
+                second = data._ledger()
+            self.assertIs(first, second)
+            reader.assert_called_once()
 
     def test_strategy_panel_shows_evidence_admission(self) -> None:
         data = self._data()
